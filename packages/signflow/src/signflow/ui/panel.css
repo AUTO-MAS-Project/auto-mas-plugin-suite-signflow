@@ -87,54 +87,6 @@
 .mas-plugin-root[data-plugin-id="signflow"] .signflow-panel .sf-hero-stat strong { display: block; font-size: 18px; line-height: 1.1; font-weight: 700; }
 .mas-plugin-root[data-plugin-id="signflow"] .signflow-panel .sf-hero-stat span { display: block; margin-top: 4px; color: var(--sf-muted); font-size: 11px; white-space: nowrap; }
 
-/* ---------- Tabs ---------- */
-.mas-plugin-root[data-plugin-id="signflow"] .signflow-panel .sf-tabs {
-  display: flex;
-  gap: 3px;
-  padding: 4px;
-  overflow-x: auto;
-  border: 1px solid var(--sf-border);
-  border-radius: 13px;
-  background: var(--sf-bg-soft);
-  scrollbar-width: none;
-}
-.mas-plugin-root[data-plugin-id="signflow"] .signflow-panel .sf-tabs::-webkit-scrollbar { display: none; }
-.mas-plugin-root[data-plugin-id="signflow"] .signflow-panel .sf-tab {
-  display: inline-flex;
-  align-items: center;
-  gap: 7px;
-  flex: 0 0 auto;
-  border: 0;
-  border-radius: 9px;
-  background: transparent;
-  color: var(--sf-muted);
-  padding: 8px 13px;
-  cursor: pointer;
-  font: inherit;
-  font-weight: 500;
-  transition: background .18s ease, color .18s ease, box-shadow .18s ease;
-}
-.mas-plugin-root[data-plugin-id="signflow"] .signflow-panel .sf-tab:hover { color: var(--sf-text); background: color-mix(in srgb, var(--sf-bg) 70%, transparent); }
-.mas-plugin-root[data-plugin-id="signflow"] .signflow-panel .sf-tab-on {
-  color: var(--sf-primary);
-  background: var(--sf-bg);
-  box-shadow: 0 3px 10px color-mix(in srgb, #0f172a 10%, transparent), inset 0 0 0 1px var(--sf-border);
-}
-.mas-plugin-root[data-plugin-id="signflow"] .signflow-panel .sf-tab-icon { display: inline-flex; width: 16px; height: 16px; opacity: .85; }
-.mas-plugin-root[data-plugin-id="signflow"] .signflow-panel .sf-tab-icon svg { width: 16px; height: 16px; }
-.mas-plugin-root[data-plugin-id="signflow"] .signflow-panel .sf-tab-count {
-  min-width: 18px;
-  height: 18px;
-  padding: 0 5px;
-  border-radius: 999px;
-  background: var(--sf-primary-soft);
-  color: var(--sf-primary);
-  font-size: 10px;
-  font-weight: 700;
-  line-height: 18px;
-  text-align: center;
-}
-
 /* ---------- Layout ---------- */
 .mas-plugin-root[data-plugin-id="signflow"] .signflow-panel .sf-content, .mas-plugin-root[data-plugin-id="signflow"] .signflow-panel .sf-stack { display: flex; flex-direction: column; gap: 16px; }
 .mas-plugin-root[data-plugin-id="signflow"] .signflow-panel .sf-card {
@@ -148,6 +100,26 @@
   box-shadow: 0 8px 26px color-mix(in srgb, #0f172a 4%, transparent);
 }
 .mas-plugin-root[data-plugin-id="signflow"] .signflow-panel .sf-settings-layout { display: grid; grid-template-columns: minmax(0, 1.55fr) minmax(260px, .85fr); gap: 16px; align-items: start; }
+.mas-plugin-root[data-plugin-id="signflow"] .signflow-panel .sf-settings-form { display: flex; flex-direction: column; gap: 12px; }
+.mas-plugin-root[data-plugin-id="signflow"] .signflow-panel .sf-setting-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: 9px 12px; }
+.mas-plugin-root[data-plugin-id="signflow"] .signflow-panel .sf-setting {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  min-height: 54px;
+  padding: 9px 12px;
+  border: 1px solid var(--sf-border);
+  border-radius: 11px;
+  background: var(--sf-bg-soft);
+}
+.mas-plugin-root[data-plugin-id="signflow"] .signflow-panel .sf-setting-copy { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.mas-plugin-root[data-plugin-id="signflow"] .signflow-panel .sf-setting-title { color: var(--sf-text); font-size: 12px; font-weight: 600; }
+.mas-plugin-root[data-plugin-id="signflow"] .signflow-panel .sf-setting-desc { color: var(--sf-muted); font-size: 11px; line-height: 1.4; }
+.mas-plugin-root[data-plugin-id="signflow"] .signflow-panel .sf-time-input { width: 104px; flex: 0 0 auto; }
+.mas-plugin-root[data-plugin-id="signflow"] .signflow-panel .sf-settings-foot { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
+.mas-plugin-root[data-plugin-id="signflow"] .signflow-panel .sf-settings-state { color: var(--sf-muted); font-size: 11px; line-height: 1.4; }
+.mas-plugin-root[data-plugin-id="signflow"] .signflow-panel .sf-settings-state.is-bad { color: var(--sf-danger); }
 .mas-plugin-root[data-plugin-id="signflow"] .signflow-panel .sf-section-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 14px; flex-wrap: wrap; }
 .mas-plugin-root[data-plugin-id="signflow"] .signflow-panel .sf-card-title { margin: 0; font-size: 16px; font-weight: 650; line-height: 1.35; letter-spacing: -0.01em; }
 .mas-plugin-root[data-plugin-id="signflow"] .signflow-panel .sf-section-desc { margin: 4px 0 0; color: var(--sf-muted); font-size: 12px; }
@@ -823,3 +795,126 @@
   .mas-plugin-root[data-plugin-id="signflow"] .signflow-panel .sf-login-body { padding: 14px 16px 18px; }
   .mas-plugin-root[data-plugin-id="signflow"] .signflow-panel .sf-qr-frame { width: 220px; height: 220px; }
 }
+/* ---------- Workbench v3: tabs, fallback and inline actions ---------- */
+.mas-plugin-root[data-plugin-id="signflow"] .signflow-panel .sf-settings-card,
+.mas-plugin-root[data-plugin-id="signflow"] .signflow-panel .sf-accounts-card,
+.mas-plugin-root[data-plugin-id="signflow"] .signflow-panel .sf-activity-card { gap: 12px; padding: 18px 20px; }
+.mas-plugin-root[data-plugin-id="signflow"] .signflow-panel .sf-setting-controls { display: flex; align-items: center; gap: 8px; flex: 0 0 auto; }
+.mas-plugin-root[data-plugin-id="signflow"] .signflow-panel .sf-setting-fallback { min-width: 0; }
+.mas-plugin-root[data-plugin-id="signflow"] .signflow-panel .sf-force-inline { gap: 5px; font-size: 11px; }
+.mas-plugin-root[data-plugin-id="signflow"] .signflow-panel .sf-accounts-head { align-items: center; padding-bottom: 2px; }
+.mas-plugin-root[data-plugin-id="signflow"] .signflow-panel .sf-account-list { align-items: start; }
+.mas-plugin-root[data-plugin-id="signflow"] .signflow-panel .sf-account-card:hover { transform: none; }
+.mas-plugin-root[data-plugin-id="signflow"] .signflow-panel .sf-tabs {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-wrap: wrap;
+  min-width: 0;
+  padding-bottom: 9px;
+  border-bottom: 1px solid var(--sf-border);
+}
+.mas-plugin-root[data-plugin-id="signflow"] .signflow-panel .sf-tab {
+  position: relative;
+  padding: 6px 11px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--sf-muted);
+  cursor: pointer;
+  font: inherit;
+  font-size: 12px;
+  font-weight: 550;
+  white-space: nowrap;
+  transition: color .15s ease, background .15s ease;
+}
+.mas-plugin-root[data-plugin-id="signflow"] .signflow-panel .sf-tab:hover { color: var(--sf-text); background: var(--sf-bg-soft); }
+.mas-plugin-root[data-plugin-id="signflow"] .signflow-panel .sf-tab.is-active { color: var(--sf-primary); background: var(--sf-primary-soft); font-weight: 650; }
+.mas-plugin-root[data-plugin-id="signflow"] .signflow-panel .sf-tab-body { min-width: 0; padding-top: 2px; }
+.mas-plugin-root[data-plugin-id="signflow"] .signflow-panel .sf-activity-card > .sf-stack { gap: 11px; }
+.mas-plugin-root[data-plugin-id="signflow"] .signflow-panel .sf-activity-card .sf-card {
+  border-color: transparent;
+  border-radius: 12px;
+  background: var(--sf-bg-soft);
+  box-shadow: none;
+}
+.mas-plugin-root[data-plugin-id="signflow"] .signflow-panel .sf-activity-card .sf-result-card {
+  background: var(--sf-bg-soft);
+  box-shadow: none;
+}
+.mas-plugin-root[data-plugin-id="signflow"] .signflow-panel .sf-activity-card .sf-result-card:hover { border-color: var(--sf-border); box-shadow: none; }
+.mas-plugin-root[data-plugin-id="signflow"] .signflow-panel .sf-field-actions { display: flex; align-items: center; justify-content: flex-end; gap: 4px 10px; flex-wrap: wrap; min-width: 0; }
+.mas-plugin-root[data-plugin-id="signflow"] .signflow-panel .sf-cookie-link {
+  padding: 1px 8px;
+  border: 1px solid color-mix(in srgb, var(--sf-primary) 32%, var(--sf-border));
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--sf-primary) 6%, transparent);
+  font-size: 11px;
+  line-height: 1.55;
+}
+.mas-plugin-root[data-plugin-id="signflow"] .signflow-panel .sf-cookie-link:hover { text-decoration: none; background: var(--sf-primary-soft); }
+.mas-plugin-root[data-plugin-id="signflow"] .signflow-panel .sf-advanced { gap: 0; }
+.mas-plugin-root[data-plugin-id="signflow"] .signflow-panel .sf-advanced[open] { gap: 9px; }
+.mas-plugin-root[data-plugin-id="signflow"] .signflow-panel .sf-advanced-summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  cursor: pointer;
+  list-style: none;
+}
+.mas-plugin-root[data-plugin-id="signflow"] .signflow-panel .sf-advanced-summary::-webkit-details-marker { display: none; }
+.mas-plugin-root[data-plugin-id="signflow"] .signflow-panel .sf-advanced-summary::after {
+  content: "+";
+  color: var(--sf-muted);
+  font-size: 13px;
+  line-height: 1;
+  order: 3;
+}
+.mas-plugin-root[data-plugin-id="signflow"] .signflow-panel .sf-advanced[open] .sf-advanced-summary::after { content: "−"; }
+.mas-plugin-root[data-plugin-id="signflow"] .signflow-panel .sf-advanced-summary > strong { margin-right: auto; }
+@media (max-width: 860px) {
+  .mas-plugin-root[data-plugin-id="signflow"] .signflow-panel .sf-setting-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .mas-plugin-root[data-plugin-id="signflow"] .signflow-panel .sf-setting-fallback { grid-column: 1 / -1; }
+  .mas-plugin-root[data-plugin-id="signflow"] .signflow-panel .sf-tabs { flex-wrap: nowrap; overflow-x: auto; }
+}
+@media (max-width: 620px) {
+  .mas-plugin-root[data-plugin-id="signflow"] .signflow-panel .sf-settings-card,
+  .mas-plugin-root[data-plugin-id="signflow"] .signflow-panel .sf-accounts-card,
+  .mas-plugin-root[data-plugin-id="signflow"] .signflow-panel .sf-activity-card { padding: 15px; }
+  .mas-plugin-root[data-plugin-id="signflow"] .signflow-panel .sf-setting-grid { grid-template-columns: 1fr; }
+  .mas-plugin-root[data-plugin-id="signflow"] .signflow-panel .sf-setting-fallback { grid-column: auto; }
+  .mas-plugin-root[data-plugin-id="signflow"] .signflow-panel .sf-accounts-head { align-items: flex-start; }
+  .mas-plugin-root[data-plugin-id="signflow"] .signflow-panel .sf-account-actions { width: auto; margin-left: auto; }
+  .mas-plugin-root[data-plugin-id="signflow"] .signflow-panel .sf-field-actions { justify-content: flex-start; }
+}
+
+/* ---------- Workbench v3.1: compact flat result groups ---------- */
+.mas-plugin-root[data-plugin-id="signflow"] .signflow-panel .sf-result-list { gap: 8px; }
+.mas-plugin-root[data-plugin-id="signflow"] .signflow-panel .sf-result-group { display: flex; flex-direction: column; min-width: 0; }
+.mas-plugin-root[data-plugin-id="signflow"] .signflow-panel .sf-result-group + .sf-result-group { padding-top: 8px; border-top: 1px solid var(--sf-border); }
+.mas-plugin-root[data-plugin-id="signflow"] .signflow-panel .sf-result-head { padding: 2px 2px 7px; border-bottom: 0; }
+.mas-plugin-root[data-plugin-id="signflow"] .signflow-panel .sf-result-rows {
+  overflow: hidden;
+  border: 1px solid var(--sf-border);
+  border-radius: 10px;
+  background: var(--sf-bg);
+}
+.mas-plugin-root[data-plugin-id="signflow"] .signflow-panel .sf-result-row { grid-template-columns: 20px minmax(0, 1fr); gap: 8px; padding: 8px 12px; border-top: 0; }
+.mas-plugin-root[data-plugin-id="signflow"] .signflow-panel .sf-result-row + .sf-result-row { border-top: 1px solid var(--sf-border); }
+.mas-plugin-root[data-plugin-id="signflow"] .signflow-panel .sf-result-row-head { align-items: flex-start; gap: 6px 10px; }
+.mas-plugin-root[data-plugin-id="signflow"] .signflow-panel .sf-result-row-side { display: flex; align-items: center; justify-content: flex-end; flex-wrap: wrap; gap: 6px; margin-left: auto; }
+.mas-plugin-root[data-plugin-id="signflow"] .signflow-panel .sf-result-reward { color: var(--sf-muted); font-size: 11px; line-height: 1.5; white-space: nowrap; }
+.mas-plugin-root[data-plugin-id="signflow"] .signflow-panel .sf-result-sub { margin-top: 1px; }
+.mas-plugin-root[data-plugin-id="signflow"] .signflow-panel .sf-summary-time { margin-left: auto; align-self: center; color: var(--sf-muted); font-size: 11px; }
+
+/* ---------- Workbench v3.2: flat notes, accessible tabs and result wrapping ---------- */
+.mas-plugin-root[data-plugin-id="signflow"] .signflow-panel .sf-note-row { display: flex; flex-direction: column; gap: 8px; padding: 4px 2px 12px; border-bottom: 1px solid var(--sf-border); }
+.mas-plugin-root[data-plugin-id="signflow"] .signflow-panel .sf-note-row:last-child { border-bottom: 0; padding-bottom: 2px; }
+.mas-plugin-root[data-plugin-id="signflow"] .signflow-panel .sf-tab:focus-visible { outline: 2px solid color-mix(in srgb, var(--sf-primary) 55%, transparent); outline-offset: 1px; }
+.mas-plugin-root[data-plugin-id="signflow"] .signflow-panel .sf-result-row-side { min-width: 0; }
+.mas-plugin-root[data-plugin-id="signflow"] .signflow-panel .sf-result-reward { white-space: normal; overflow-wrap: anywhere; }
+.mas-plugin-root[data-plugin-id="signflow"] .signflow-panel .sf-qr-fallback { display: flex; flex-direction: column; align-items: center; gap: 12px; }
+.mas-plugin-root[data-plugin-id="signflow"] .signflow-panel .sf-qr-fallback p { margin: 0; }
+.mas-plugin-root[data-plugin-id="signflow"] .signflow-panel .sf-qr-fallback a { text-decoration: none; }
+.mas-plugin-root[data-plugin-id="signflow"] .signflow-panel .sf-tab-body > .sf-stack { gap: 11px; }

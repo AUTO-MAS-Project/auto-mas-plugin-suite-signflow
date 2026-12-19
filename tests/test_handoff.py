@@ -74,12 +74,24 @@ def test_user_changed_switch_is_not_overwritten() -> None:
         current,
     )
 
-    # Enabled 与默认值相同，沿用宿主 False；Notify 已由用户关闭，保持 False；
-    # RunOnStartup 与默认值相同，沿用宿主 True。
+    # Enabled 与默认值相同，沿用宿主 False；Notify 已由用户关闭（默认开启），
+    # 保持 False；RunOnStartup 也已被用户关闭（默认开启），保持 False。
     assert payload["Sign"] == {
         "Enabled": False,
-        "RunOnStartup": True,
     }
+
+
+def test_explicit_true_run_on_startup_is_not_treated_as_default() -> None:
+    """旧配置显式保存过 RunOnStartup=True 时，不能因新默认也是 True 就被宿主覆盖。"""
+
+    # 构造时显式传入，模拟旧配置里确实保存过这个字段（model_fields_set 含它）。
+    current = SignFields(RunOnStartup=True)
+    payload = host_handoff_payload(
+        _host(enabled=True, notify=True, run_on_startup=False),
+        current,
+    )
+
+    assert "RunOnStartup" not in payload["Sign"]
 
 
 def test_custom_time_does_not_block_switch_handoff() -> None:

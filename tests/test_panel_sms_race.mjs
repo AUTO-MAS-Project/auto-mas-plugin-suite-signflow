@@ -59,9 +59,11 @@ function createHarness() {
       computed: getter => ({ get value() { return getter(); } }),
       defineComponent: options => options,
       h: () => null,
+      nextTick: callback => Promise.resolve().then(callback),
       onMounted: () => {},
       onUnmounted: callback => { unmounted = callback; },
       ref: value => ({ value }),
+      watch: () => {},
     },
   };
   vm.runInThisContext(instrumentedPanelSource, { filename: "panel.js" });
@@ -72,7 +74,7 @@ function createHarness() {
   const openRequests = new Map();
   const notifications = [];
   const panel = {
-    surface: "settings",
+    surface: "tools",
     locked: { value: false },
     busy: { value: false },
     t: key => key,

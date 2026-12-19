@@ -84,6 +84,7 @@ class _FakeAccount:
         enabled: bool = True,
         tokens: dict[str, str] | None = None,
         last_signed_on: str = "",
+        last_attempt_on: str = "",
         game_switches: dict[str, bool] | None = None,
         device_id: str = "",
         device_fp: str = "",
@@ -94,6 +95,7 @@ class _FakeAccount:
         self.enabled = enabled
         self.tokens = dict(tokens or {})
         self.last_signed_on = last_signed_on
+        self.last_attempt_on = last_attempt_on
         self.game_switches = dict(game_switches or {})
         self.device_id = device_id
         self.device_fp = device_fp
@@ -107,6 +109,7 @@ class _FakeCommunity:
         self._accounts = list(accounts)
         self.saved: list[tuple[str, str, str]] = []
         self.marked: list[str] = []
+        self.attempted: list[str] = []
         self.save_error: Exception | None = None
 
     def accounts(self) -> tuple[_FakeAccount, ...]:
@@ -129,6 +132,9 @@ class _FakeCommunity:
 
     async def mark_signed(self, account_uid: str) -> None:
         self.marked.append(account_uid)
+
+    async def mark_attempted(self, account_uid: str) -> None:
+        self.attempted.append(account_uid)
 
 
 def _install(
@@ -267,8 +273,8 @@ def test_credential_save_failure_becomes_visible_result(monkeypatch: Any) -> Non
     assert failure[0]["account_uid"] == "uid-1"
 
 
-def test_marks_signed_after_auto_run_even_if_failed(monkeypatch: Any) -> None:
-    """自动签到每天只试一次：失败也要记当天，避免后续任务反复重试。"""
+def test_auto_failure_records_attempt_not_completion(monkeypatch: Any) -> None:
+    """早上自动轮失败只记「今天试过」，不能把未完成写进签到完成日期。"""
 
     community = _FakeCommunity([_FakeAccount("uid-1", tokens={"SklandToken": "t"})])
     _install(
@@ -293,7 +299,91 @@ def test_marks_signed_after_auto_run_even_if_failed(monkeypatch: Any) -> None:
 
     asyncio.run(SignFacade(community).run())
 
+    assert community.marked == []
+    assert community.attempted == ["uid-1"]
+
+
+def test_auto_attempt_today_skips_next_normal_run(monkeypatch: Any) -> None:
+    """普通自动轮看到今天已尝试就跳过，避免反复请求；手动强制重签不受限。"""
+
+    account = _FakeAccount("uid-1", tokens={"SklandToken": "t"}, last_attempt_on=TODAY)
+    community = _FakeCommunity([account])
+    calls = _install(
+        monkeypatch,
+        [_FakeProvider("SklandToken", "森空岛")],
+        {"SklandToken": _FakeRun(platforms=("森空岛",))},
+    )
+
+    assert asyncio.run(SignFacade(community).run()) == []
+    assert calls == []
+
+    asyncio.run(SignFacade(community).run(force=True))
+    assert calls == [("SklandToken", "t", None)]
+
+
+def test_fallback_retry_ignores_attempt_marker_and_skips_pending(
+    monkeypatch: Any,
+) -> None:
+    """兜底只重跑失败平台：今天试过可以再试，上次待验证的平台不重复请求。"""
+
+    account = _FakeAccount(
+        "uid-1",
+        tokens={"SklandToken": "sk", "MiyousheToken": "mi"},
+        last_attempt_on=TODAY,
+    )
+    community = _FakeCommunity([account])
+    calls = _install(
+        monkeypatch,
+        [
+            _FakeProvider("SklandToken", "森空岛"),
+            _FakeProvider("MiyousheToken", "米游社"),
+        ],
+        {
+            "SklandToken": _FakeRun(platforms=("森空岛",)),
+            "MiyousheToken": _FakeRun(platforms=("米游社",)),
+        },
+    )
+
+    asyncio.run(
+        SignFacade(community).run(
+            retry_failed=True,
+            skip_platforms={"uid-1": {"森空岛"}},
+        )
+    )
+
+    assert [call[0] for call in calls] == ["MiyousheToken"]
+    assert community.marked == []
+    assert community.attempted == ["uid-1"]
+
+
+def test_auto_success_marks_completion_without_attempt(monkeypatch: Any) -> None:
+    """全部平台完成后记签到日期，不再额外写尝试标记。"""
+
+    community = _FakeCommunity([_FakeAccount("uid-1", tokens={"SklandToken": "t"})])
+    _install(
+        monkeypatch,
+        [_FakeProvider("SklandToken", "森空岛")],
+        {
+            "SklandToken": _FakeRun(
+                results=[
+                    {
+                        "account": "主号/森空岛",
+                        "account_uid": "uid-1",
+                        "game": "明日方舟",
+                        "platform": "森空岛",
+                        "status": "成功",
+                        "reason": "",
+                    }
+                ],
+                platforms=("森空岛",),
+            )
+        },
+    )
+
+    asyncio.run(SignFacade(community).run())
+
     assert community.marked == ["uid-1"]
+    assert community.attempted == []
 
 
 def test_forced_run_marks_signed_only_when_all_platforms_done(

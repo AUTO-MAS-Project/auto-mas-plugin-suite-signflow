@@ -81,8 +81,11 @@ def host_handoff_payload(host: object, current: SignFields | None) -> dict[str, 
         sign["Notify"] = bool(
             _host_value(host, "NotifyEnabled", "Notify", default=True)
         )
-    if current.RunOnStartup == defaults.RunOnStartup:
-        sign["RunOnStartup"] = bool(_host_value(host, "RunOnStartup", default=False))
+    # RunOnStartup 的默认值在本版由关闭改为开启。旧配置只要显式保存过该字段，
+    # 即使值恰好等于新默认（True）也算用户选择，不能被旧宿主的 False 覆盖。
+    startup_explicit = "RunOnStartup" in getattr(current, "model_fields_set", set())
+    if not startup_explicit and current.RunOnStartup == defaults.RunOnStartup:
+        sign["RunOnStartup"] = bool(_host_value(host, "RunOnStartup", default=True))
 
     return {
         "Sign": sign,

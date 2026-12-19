@@ -20,22 +20,20 @@
 #   Contact: DLmaster_361@163.com
 """核心插件对外接口：附属插件的查询能力统一由本插件代发。
 
-便笺、抽卡与 Token 插件自己不开 HTTP 端点，本模块按服务名取用它们的实现。
-这样前端只需要认识核心插件一个前缀，附属插件被停用时这里会明确告知原因，
-而不是留下一个 404 让调用方猜。
+便笺、抽卡、Token 与 Cookie 获取插件自己不开 HTTP 端点，本模块按服务名取用
+它们的实现。这样前端只需要认识核心插件一个前缀，附属插件被停用时这里会明确
+告知原因，而不是留下一个 404 让调用方猜。
 """
 
 from __future__ import annotations
 
 from inspect import isawaitable
-from pathlib import Path
 from urllib.parse import urlsplit
 
 from auto_mas_core import Plugin, PluginError
 from auto_mas_core.host.models_schema import OutBase
 from auto_mas_core.host.utils import get_logger
 from fastapi import APIRouter, Body, Depends, HTTPException, Request
-from fastapi.responses import HTMLResponse
 from pydantic import BaseModel, Field
 
 __all__ = ["require_host_ui", "router"]
@@ -249,6 +247,45 @@ def _gacha_service(name: str):
     return _service(name, "抽卡记录插件未启用")
 
 
+def _cookie_acquire() -> tuple[object | None, int, str]:
+    """解析 Cookie 获取服务；不可调用时与「未安装」分开报错。"""
+
+    service = Plugin.services.get("signflow.cookie")
+    if service is None:
+        return None, 400, "Cookie 获取插件未启用"
+    acquire = getattr(service, "acquire", service)
+    if not callable(acquire):
+        return None, 500, "Cookie 获取插件不可用"
+    return acquire, 0, ""
+
+
+async def _cookie_capability() -> tuple[set[str] | None, str]:
+    """读取 Cookie 插件的有效字段集合。
+
+    返回 `None` 表示插件没有声明字段清单，按契约默认支持全部凭据字段；返回空集
+    表示声明不可用（读取异常或格式不对），此时不发布任何获取动作，也不允许调用
+    获取接口，避免能力声明失效时意外扩展到所有平台。
+    """
+
+    from .providers import PROVIDERS
+
+    allowed = {provider.token_field for provider in PROVIDERS}
+    service = Plugin.services.get("signflow.cookie.fields")
+    if service is None:
+        return None, ""
+    try:
+        declared = service()
+        if isawaitable(declared):
+            declared = await declared
+    except Exception as error:  # noqa: BLE001 - 第三方插件字段声明失败按不可用处理
+        # 不记录第三方异常文本，避免把插件调试信息里的敏感内容带进日志。
+        logger.warning(f"Cookie 获取插件字段清单读取失败：{error.__class__.__name__}")
+        return set(), "Cookie 获取插件字段清单不可用"
+    if not isinstance(declared, (list, tuple, set)):
+        return set(), "Cookie 获取插件字段清单不可用"
+    return {str(item) for item in declared} & allowed, ""
+
+
 async def _token_actions() -> dict[str, tuple[str, ...]]:
     """读取 Token 插件登记的动作表；旧插件没有该服务时返回空表。
 
@@ -287,16 +324,31 @@ async def get_metadata() -> MetadataOut:
     from .providers import PROVIDERS
 
     actions = await _token_actions()
-    credentials = [
-        CredentialMetadata(
-            platformId=provider.platform_id,
-            field=provider.token_field,
-            labelKey=provider.label_key,
-            actions=list(actions.get(provider.token_field, ())),
-            games=[GameMetadata(id=game.id, name=game.name) for game in provider.games],
+    acquire_cookie, _, _ = _cookie_acquire()
+    cookie_fields, cookie_fields_error = await _cookie_capability()
+    cookie_ready = acquire_cookie is not None and not cookie_fields_error
+    if cookie_ready and cookie_fields is None:
+        cookie_fields = {provider.token_field for provider in PROVIDERS}
+    credentials = []
+    for provider in PROVIDERS:
+        field_actions = list(actions.get(provider.token_field, ()))
+        if (
+            cookie_ready
+            and cookie_fields is not None
+            and provider.token_field in cookie_fields
+        ):
+            field_actions.append("cookie")
+        credentials.append(
+            CredentialMetadata(
+                platformId=provider.platform_id,
+                field=provider.token_field,
+                labelKey=provider.label_key,
+                actions=field_actions,
+                games=[
+                    GameMetadata(id=game.id, name=game.name) for game in provider.games
+                ],
+            )
         )
-        for provider in PROVIDERS
-    ]
     features = {
         "notes": "ready"
         if Plugin.services.get("signflow.notes") is not None
@@ -307,9 +359,97 @@ async def get_metadata() -> MetadataOut:
         "token": "ready"
         if Plugin.services.get("signflow.token") is not None
         else "unavailable",
+        "cookie": "ready" if cookie_ready else "unavailable",
     }
     return MetadataOut(
         message="能力清单已加载", credentials=credentials, features=features
+    )
+
+
+class CookieAcquireIn(BaseModel):
+    """获取 Cookie 的入参：只指定要补的凭据字段，不传账号或任何凭据。"""
+
+    field: str = Field(min_length=1, max_length=64, description="凭据字段名")
+
+
+class CookieAcquireOut(OutBase):
+    """获取结果；values 写回「填入凭证」草稿，不直接落盘。"""
+
+    field: str = ""
+    values: dict[str, str] = Field(default_factory=dict)
+
+
+@router.post(
+    "/cookie/acquire",
+    summary="通过 Cookie 获取插件获取凭据",
+    response_model=CookieAcquireOut,
+    dependencies=_writable,
+)
+async def acquire_cookie_value(
+    payload: CookieAcquireIn = Body(...),
+) -> CookieAcquireOut:
+    """调用可选的 Cookie 获取插件，返回可填入账号草稿的凭据字段。
+
+    宿主与核心插件不内置任何 Cookie 获取渠道；只有用户另装了提供
+    signflow.cookie 服务的插件，这个接口与弹窗里的「获取 Cookie」按钮才可用。
+    返回值只回给当前账号的草稿，用户确认保存前不会写进账号文件。
+    """
+
+    from .providers import PROVIDERS
+
+    allowed = {provider.token_field for provider in PROVIDERS}
+    field = str(payload.field or "").strip()
+    if field not in allowed:
+        return CookieAcquireOut(code=400, status="error", message="不支持的凭据类型")
+
+    acquire, error_code, error_message = _cookie_acquire()
+    if acquire is None:
+        return CookieAcquireOut(code=error_code, status="error", message=error_message)
+
+    declared_fields, fields_error = await _cookie_capability()
+    if fields_error:
+        return CookieAcquireOut(code=500, status="error", message=fields_error)
+    effective_fields = allowed if declared_fields is None else declared_fields
+    if field not in effective_fields:
+        return CookieAcquireOut(
+            code=400, status="error", message="Cookie 获取插件不支持该凭据"
+        )
+
+    try:
+        result = acquire(field)
+        if isawaitable(result):
+            result = await result
+    except Exception as error:  # noqa: BLE001 - 第三方插件异常可能带凭据原文
+        # 不返回、也不记录第三方异常的原文或 traceback：Cookie 插件解析失败时
+        # 异常消息里可能夹带 Cookie/请求头，只能保留异常类型。
+        logger.warning(f"获取 Cookie 失败：{error.__class__.__name__}")
+        return CookieAcquireOut(
+            code=500, status="error", message="获取 Cookie 失败，请稍后重试"
+        )
+
+    values: dict[str, str] = {}
+    if isinstance(result, str):
+        if result.strip():
+            values[field] = result
+    elif isinstance(result, dict):
+        # 单字段契约：只接受本次请求的字段，避免插件顺带返回的其它凭据
+        # 覆盖面板草稿里的值。
+        value = result.get(field)
+        if isinstance(value, str) and value.strip():
+            values[field] = value
+    else:
+        return CookieAcquireOut(
+            code=500, status="error", message="Cookie 获取插件返回格式无效"
+        )
+    if field not in values:
+        return CookieAcquireOut(
+            code=400, status="error", message="未获取到该凭据，请稍后重试"
+        )
+
+    return CookieAcquireOut(
+        message="Cookie 已获取",
+        field=field,
+        values=values,
     )
 
 
@@ -1175,31 +1315,3 @@ async def last_sign_result() -> SignResultOut:
             dict(item) for item in payload.get("results", []) if isinstance(item, dict)
         ],
     )
-
-
-_UI_INDEX = Path(__file__).resolve().parent / "ui" / "index.html"
-
-
-@router.get(
-    "/page",
-    summary="插件页面",
-    include_in_schema=False,
-    response_class=HTMLResponse,
-)
-async def plugin_page() -> HTMLResponse:
-    """返回插件自带的整页界面，便于脱离宿主单独预览。
-
-    宿主把 `/api/plugin/<id>/ui` 前缀保留给 `ui/manifest.json` 声明的界面资源，
-    插件路由不能占用它，因此这里用 `/page`；宿主中的正式入口是
-    `/api/plugin/signflow/ui/<revision>/index.html`，数据统一走
-    `/api/plugin/signflow/*`。
-    """
-
-    try:
-        html = _UI_INDEX.read_text(encoding="utf-8")
-    except OSError:
-        logger.opt(exception=True).warning("游戏社区插件页面缺失")
-        return HTMLResponse(
-            "<p>插件页面缺失，请重新安装 SignFlow 插件</p>", status_code=404
-        )
-    return HTMLResponse(html)

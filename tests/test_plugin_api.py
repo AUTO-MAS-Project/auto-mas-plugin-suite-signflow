@@ -214,18 +214,20 @@ def test_sign_run_message_counts_non_standard_status_as_failure(monkeypatch):
     assert result.message == "签到完成：成功 1，已签到 0，失败 1"
 
 
-def test_plugin_page_serves_the_bundled_ui():
-    """整页随 wheel 分发，宿主删掉原页面后只需挂一个 iframe。"""
+def test_legacy_page_route_is_removed():
+    """社区信息只在工具页工作台呈现，不再保留脱离宿主的整页预览入口。"""
 
-    from signflow.api import plugin_page
+    from signflow.api import router
 
-    response = asyncio.run(plugin_page())
+    paths = {getattr(route, "path", "") for route in router.routes}
+    prefix = "/api/plugin/signflow"
+    tails = {path.removeprefix(prefix) for path in paths if path.startswith(prefix)}
 
-    assert response.status_code == 200
-    assert "游戏社区" in response.body.decode("utf-8")
+    assert "/page" not in tails
+    assert "/settings" not in tails
 
 
-def test_plugin_page_route_avoids_the_reserved_ui_prefix():
+def test_plugin_routes_avoid_the_reserved_ui_prefix():
     """宿主把 `/ui` 前缀留给 manifest 资源，插件路由占用它会装载失败。"""
 
     from signflow.api import router
@@ -234,5 +236,4 @@ def test_plugin_page_route_avoids_the_reserved_ui_prefix():
     prefix = "/api/plugin/signflow"
     tails = {path.removeprefix(prefix) for path in paths if path.startswith(prefix)}
 
-    assert "/page" in tails
     assert not [tail for tail in tails if tail == "/ui" or tail.startswith("/ui/")]
