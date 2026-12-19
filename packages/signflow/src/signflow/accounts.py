@@ -92,16 +92,23 @@ class CommunityFacade:
     附属插件通过 `requires` 依赖该服务名后再取用。
     """
 
-    __slots__ = ("_note_cache_ttl", "_revision", "_store")
+    __slots__ = ("_note_cache_ttl", "_on_change", "_revision", "_store")
 
     def __init__(
         self,
         note_cache_ttl: Callable[[], float] | None = None,
         store: AccountsStore | None = None,
+        *,
+        on_change: Callable[[], None] | None = None,
     ) -> None:
-        """接收便笺缓存有效期的读取函数与账号存储，两者都可注入便于测试。"""
+        """接收便笺缓存有效期的读取函数与账号存储，两者都可注入便于测试。
+
+        `on_change` 在每次账号或凭据写入后同步调用，供核心插件合并调度工具页
+        快照更新；回调异常不得影响账号读写本身。
+        """
 
         self._note_cache_ttl = note_cache_ttl
+        self._on_change = on_change
         self._store = store if store is not None else AccountsStore()
         self._revision = 0
 
@@ -122,6 +129,12 @@ class CommunityFacade:
 
     def _bump(self) -> None:
         self._revision += 1
+        if self._on_change is not None:
+            try:
+                self._on_change()
+            except Exception:
+                # 快照同步只是展示增强，不能因为回调故障让账号写入失败。
+                pass
 
     def note_cache_ttl(self) -> float:
         """返回便笺缓存有效期（秒），供便笺插件统一按插件配置取用。

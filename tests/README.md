@@ -10,7 +10,7 @@
 ## 为什么要准备主仓
 
 `packages/` 里的每个插件在**模块级**就 `import auto_mas_core`（如
-`packages/signflow/src/signflow/plugin.py` 的 `from auto_mas_core import ExtensionPlugin`），
+`packages/signflow/src/signflow/plugin.py` 的 `from auto_mas_core import ToolPlugin`），
 而这个 SDK 并不是独立可安装的库：它自己又在模块级 `from app.config import ...`，
 直接依赖 AUTO-MAS 主仓的 `app.*`。所以 `pip install auto-mas-core` 之后仍然 `import` 不了，
 必须让 Python 能同时看到主仓根目录和 SDK 的 `src`。
@@ -29,7 +29,7 @@ $env:AUTO_MAS_ROOT = "D:\GitHub\AUTO-MAS"
 Remove-Item Env:\AUTO_MAS_ROOT   # 用完就清，别写进全局环境变量
 ```
 
-预期结果：`75 passed`。
+预期结果：`277 passed`（含面板 Node 回归，需要 `node` 在 `PATH` 中；没有时该条会跳过）。
 
 ## 没有主仓克隆怎么办
 

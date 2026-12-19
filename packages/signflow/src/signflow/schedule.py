@@ -29,13 +29,18 @@ from collections.abc import Iterable, Mapping
 from datetime import datetime, timedelta
 from typing import TYPE_CHECKING
 
+from .clock import local_now
+
 if TYPE_CHECKING:
     from .plugin import Plugin
 
 logger = logging.getLogger("signflow.schedule")
 
 DEFAULT_SIGN_TIME = "08:00"
+DEFAULT_FALLBACK_TIME = "22:00"
 _TIME_FORMAT = "%H:%M"
+# 停用/重载时最多等在途签到这么久；超时后强制取消，避免上游卡死拖住宿主停用。
+_STOP_WAIT_SECONDS = 30.0
 
 
 def parse_sign_time(value: str | None) -> tuple[int, int]:
@@ -60,6 +65,48 @@ def seconds_until_next_run(now: datetime, value: str | None) -> float:
     if target <= now:
         target += timedelta(days=1)
     return (target - now).total_seconds()
+
+
+def fallback_after_sign(sign_time: str | None, fallback_time: str | None) -> bool:
+    """兜底时间是否晚于主签到；早于或等于主签到不构成补跑。"""
+
+    return parse_sign_time(fallback_time or DEFAULT_FALLBACK_TIME) > parse_sign_time(
+        sign_time
+    )
+
+
+def is_time_reached(now: datetime, value: str | None) -> bool:
+    """当前时刻（按分钟）是否已经到达目标 HH:MM。"""
+
+    hour, minute = parse_sign_time(value)
+    return (now.hour, now.minute) >= (hour, minute)
+
+
+def next_scheduled_run(
+    now: datetime,
+    sign_time: str | None,
+    fallback_time: str | None,
+    fallback_enabled: bool,
+) -> tuple[float, str]:
+    """返回下一次触发还要等多久，以及这次是主签到还是兜底。
+
+    主签到与兜底各算下一次 HH:MM，取更早的那个；两者同一时刻时先按主签到
+    处理，兜底不会再额外触发一轮。兜底是否真的执行由调用方按当天未签账号
+    判断，这里只负责算出时刻。``now`` 与 ``sign_time``/``fallback_time`` 必须
+    使用同一业务时钟（UTC+8）。
+    """
+
+    main_delay = seconds_until_next_run(now, sign_time)
+    if not fallback_enabled:
+        return main_delay, "main"
+    # 兜底只负责「主签到之后还没签完」的补跑；早于或等于主签到时间没有意义，
+    # 否则会在每天主签到之前先跑一轮，把兜底变成真正的主签到。
+    if not fallback_after_sign(sign_time, fallback_time):
+        return main_delay, "main"
+    fallback_delay = seconds_until_next_run(now, fallback_time)
+    if fallback_delay < main_delay:
+        return fallback_delay, "fallback"
+    return main_delay, "main"
 
 
 def format_report(results: Iterable[Mapping[str, object]]) -> str:
@@ -113,12 +160,19 @@ class SignScheduler:
         self._plugin = plugin
         self._handle: asyncio.Task[None] | None = None
         self._startup: asyncio.Task[None] | None = None
+        # 设置变更与停止都通过同一个事件打断等待，循环据此重算下一次触发时间。
+        self._wake = asyncio.Event()
+        self._stopping = False
+        # 当天已处理过的兜底（业务日期|兜底时间）；主签到跨过兜底时刻后靠它补一次。
+        self._fallback_done_key = ""
 
     def start(self) -> None:
         """启用时挂起每日循环；已有循环在跑时不重复启动。"""
 
         if self._handle is not None and not self._handle.done():
             return
+        self._stopping = False
+        self._wake.clear()
         self._handle = asyncio.get_running_loop().create_task(
             self._loop(), name="signflow-daily-sign"
         )
@@ -130,9 +184,17 @@ class SignScheduler:
                 self._run_startup(), name="signflow-startup-sign"
             )
 
-    async def stop(self) -> None:
-        """停用/重载前取消循环与启动签到，避免留下孤儿任务。"""
+    def notify_settings_changed(self) -> None:
+        """签到设置保存后叫醒循环，让新的时间或启停立刻生效。"""
 
+        if not self._stopping:
+            self._wake.set()
+
+    async def stop(self) -> None:
+        """停用/重载前结束循环与启动签到；在途签到先跑完再退出。"""
+
+        self._stopping = True
+        self._wake.set()
         handles = [
             handle
             for handle in (self._handle, self._startup)
@@ -140,19 +202,63 @@ class SignScheduler:
         ]
         self._handle = None
         self._startup = None
-        for handle in handles:
-            handle.cancel()
-        for handle in handles:
-            try:
-                await handle
-            except asyncio.CancelledError:
-                pass
-            except Exception as error:  # noqa: BLE001 - 停用不能被残留异常挡住
-                logger.warning(f"自动签到任务退出时异常：{error}")
+        if not handles:
+            return
+        try:
+            # 不直接取消：一轮签到可能已签完部分账号，硬中断会留下半轮结果。
+            await asyncio.wait_for(
+                asyncio.gather(*handles, return_exceptions=True),
+                timeout=_STOP_WAIT_SECONDS,
+            )
+        except asyncio.TimeoutError:
+            logger.warning(
+                f"停止自动签到等待超过 {_STOP_WAIT_SECONDS:.0f} 秒，强制取消"
+            )
+            for handle in handles:
+                handle.cancel()
+            await asyncio.gather(*handles, return_exceptions=True)
+
+    async def _wait(self, seconds: float) -> bool:
+        """等待到点、设置变更或停止；返回是否应继续下一轮。"""
+
+        if self._stopping:
+            return False
+        try:
+            await asyncio.wait_for(self._wake.wait(), timeout=max(0.0, seconds))
+        except asyncio.TimeoutError:
+            return not self._stopping
+        return False
+
+    def _fallback_active(self, settings: object) -> bool:
+        """当前设置下兜底是否有效：开关打开且兜底时刻晚于主签到。"""
+
+        return bool(
+            getattr(settings, "fallback_enabled", False)
+        ) and fallback_after_sign(
+            getattr(settings, "time", DEFAULT_SIGN_TIME),
+            getattr(settings, "fallback_time", DEFAULT_FALLBACK_TIME),
+        )
+
+    async def _fallback_needed(self) -> bool:
+        """到兜底时是否还有启用账号未签到；读取失败按需要补跑处理。"""
+
+        checker = getattr(self._plugin, "has_unsigned_today", None)
+        try:
+            return bool(checker()) if callable(checker) else True
+        except Exception as error:  # noqa: BLE001 - 状态读取失败按需补跑
+            logger.warning(f"读取今日未签到状态失败，按补跑处理：{error}")
+            return True
 
     async def _run_startup(self) -> None:
         """启动签到只跑一次，失败进日志，不阻塞插件启用。"""
 
+        # start() 与 stop() 可能在同一轮事件循环里紧挨着发生：任务真正开始前
+        # 已经停用或关闭时，不能再新发起一轮签到。
+        if self._stopping:
+            return
+        settings = self._plugin.sign_settings()
+        if not settings.enabled or not getattr(settings, "run_on_startup", False):
+            return
         try:
             results = await self._plugin.run_sign_in(wait=True)
             if self._plugin.sign_settings().notify and results:
@@ -163,25 +269,83 @@ class SignScheduler:
             logger.error(f"启动签到失败：{error}")
 
     async def _loop(self) -> None:
-        while True:
+        while not self._stopping:
             try:
+                # 在读取设置前清事件：读完到开始等待之间保存的设置不会丢唤醒。
+                self._wake.clear()
                 settings = self._plugin.sign_settings()
                 if not settings.enabled:
-                    await asyncio.sleep(60)
+                    # 关闭时轮询等待，设置保存会立即唤醒并重新判断。
+                    await self._wait(60)
                     continue
-                await asyncio.sleep(
-                    seconds_until_next_run(datetime.now(), settings.time)
+                now = local_now()
+                fallback_time = str(
+                    getattr(settings, "fallback_time", DEFAULT_FALLBACK_TIME)
                 )
+                fallback_active = self._fallback_active(settings)
+                # 主签到耗时过长、通知阻塞或宿主休眠跨过了兜底时刻：主签到结束后
+                # 仍在同一业务日内时，先补一次兜底检查，别把当天兜底直接跳到明天。
+                if fallback_active and is_time_reached(now, fallback_time):
+                    key = f"{now:%Y-%m-%d}|{fallback_time}"
+                    if self._fallback_done_key != key:
+                        self._fallback_done_key = key
+                        if self._stopping:
+                            break
+                        if await self._fallback_needed():
+                            results = await self._plugin.run_sign_in(wait=True)
+                            if settings.notify and results:
+                                await self._notify(results)
+                        await self._wait(1)
+                        continue
+                if fallback_active:
+                    delay, kind = next_scheduled_run(
+                        now, settings.time, fallback_time, True
+                    )
+                else:
+                    delay = seconds_until_next_run(now, settings.time)
+                    kind = "main"
+                if not await self._wait(delay):
+                    # 被设置变更或停止唤醒：回到开头按最新设置重算下一次触发时间。
+                    continue
+                if self._stopping:
+                    break
+                settings = self._plugin.sign_settings()
+                if not settings.enabled:
+                    continue
+                now = local_now()
+                fallback_time = str(
+                    getattr(settings, "fallback_time", DEFAULT_FALLBACK_TIME)
+                )
+                fallback_active = self._fallback_active(settings)
+                if kind == "fallback":
+                    if not fallback_active:
+                        continue
+                    key = f"{now:%Y-%m-%d}|{fallback_time}"
+                    if self._fallback_done_key == key:
+                        await self._wait(1)
+                        continue
+                    # 等待期间系统时钟被回调或未真正到达目标时间：重新计算等待，
+                    # 避免提前执行兜底。
+                    if not is_time_reached(now, fallback_time):
+                        continue
+                    self._fallback_done_key = key
+                    # 兜底到点只补当天还没签完的账号；都签完了就安静跳过。
+                    if not await self._fallback_needed():
+                        await self._wait(1)
+                        continue
+                elif not is_time_reached(now, settings.time):
+                    # 主签到同理：被设置变更提前唤醒或时钟回调时不能抢先执行。
+                    continue
                 results = await self._plugin.run_sign_in(wait=True)
                 if settings.notify and results:
                     await self._notify(results)
                 # 同一天重复触发时 run_sign_in 会自行跳过已签账号，这里只兜底防止空转。
-                await asyncio.sleep(1)
+                await self._wait(1)
             except asyncio.CancelledError:
                 raise
             except Exception as error:  # noqa: BLE001 - 循环要活着，错误进日志
                 logger.error(f"自动签到循环异常，60 秒后重试：{error}")
-                await asyncio.sleep(60)
+                await self._wait(60)
 
     async def _notify(self, results: list[dict[str, object]]) -> None:
         """签到完成后走宿主通知；通知失败只记日志，不影响签到结果。"""

@@ -1,7 +1,7 @@
 {
   "manifestVersion": 1,
   "pages": {
-    "settings": {
+    "workbench": {
       "web": {
         "entry": "panel.js",
         "panelApi": 2,
@@ -11,8 +11,8 @@
   },
   "bindings": [
     {
-      "surface": "settings",
-      "page": "settings"
+      "surface": "tools",
+      "page": "workbench"
     }
   ]
 }

@@ -13,17 +13,34 @@ pytest.importorskip("auto_mas_core")
 class _Services:
     """按服务名返回预设能力，模拟宿主 ServiceRegistry 的只读面。"""
 
-    def __init__(self, *, notes=True, gacha=True, token=True, actions=None):
+    def __init__(
+        self,
+        *,
+        notes=True,
+        gacha=True,
+        token=True,
+        actions=None,
+        cookie=False,
+        cookie_fields=None,
+    ):
         self._available = {
             "signflow.notes": notes,
             "signflow.gacha": gacha,
             "signflow.token": token,
+            "signflow.cookie": cookie,
         }
         self._actions = actions
+        self._cookie_fields = cookie_fields
 
     def get(self, name: str, default=None):
         if name == "signflow.token.capabilities":
             return (lambda: self._actions) if self._actions is not None else default
+        if name == "signflow.cookie.fields":
+            return (
+                (lambda: self._cookie_fields)
+                if self._cookie_fields is not None
+                else default
+            )
         if name in self._available and self._available[name]:
             return object()
         return default
@@ -63,7 +80,12 @@ def test_metadata_reports_stable_ids_and_token_actions(monkeypatch) -> None:
     ]
     assert by_field["MiyousheToken"].games[-1].name == "星布谷地"
     assert [game.id for game in by_field["CloudGenshinToken"].games] == ["genshin"]
-    assert result.features == {"notes": "ready", "gacha": "ready", "token": "ready"}
+    assert result.features == {
+        "notes": "ready",
+        "gacha": "ready",
+        "token": "ready",
+        "cookie": "unavailable",
+    }
 
 
 def test_metadata_hides_actions_when_token_plugin_is_old(monkeypatch) -> None:
@@ -88,5 +110,6 @@ def test_metadata_marks_missing_companions_unavailable(monkeypatch) -> None:
         "notes": "unavailable",
         "gacha": "unavailable",
         "token": "unavailable",
+        "cookie": "unavailable",
     }
     assert len(result.credentials) == 5

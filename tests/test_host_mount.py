@@ -46,21 +46,26 @@ def test_panel_css_stays_inside_host_plugin_root() -> None:
 
 def test_manifest_loads_without_diagnostics() -> None:
     _require_v2_panel_support()
-    mounted = MountedFrontend.load(_package_dir(), "signflow", None, None, CallGate())
+    mounted = MountedFrontend.load(
+        _package_dir(), "signflow", None, None, CallGate(), tool=True
+    )
 
     assert mounted is not None
     assert mounted.diagnostics == []
     assert mounted.revision
-    assert "settings" in mounted.pages
+    assert "workbench" in mounted.pages
+    assert "settings" not in mounted.pages
     assert {"panel.js", "panel.css"} <= set(mounted._assets)
-    assert [binding.surface for binding in mounted.bindings] == ["settings"]
+    assert [binding.surface for binding in mounted.bindings] == ["tools"]
 
 
 def test_page_served_at_canonical_url() -> None:
     _require_v2_panel_support()
     from starlette.requests import Request
 
-    mounted = MountedFrontend.load(_package_dir(), "signflow", None, None, CallGate())
+    mounted = MountedFrontend.load(
+        _package_dir(), "signflow", None, None, CallGate(), tool=True
+    )
     prefix = "/api/plugin/signflow"
     revision = mounted.revision
 
