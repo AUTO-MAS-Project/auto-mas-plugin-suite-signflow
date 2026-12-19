@@ -81,6 +81,7 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
       const cookieBusy = ref("");
       const newName = ref("");
       const accountCreating = ref(false);
+      const accountMutating = ref("");
       const notes = ref(null);
       const notesError = ref("");
       const notesLoading = ref(false);
@@ -413,6 +414,40 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
           notify(messageOf(error), true);
         } finally {
           accountCreating.value = false;
+        }
+      }
+
+      async function enableAccount(account) {
+        if (!editable.value || accountCreating.value || accountMutating.value) return;
+        accountMutating.value = account.uid;
+        try {
+          await api("PATCH", `/accounts/${account.uid}`, { enabled: true });
+          notify(t(props.panel, "panel.accounts.enabledDone", "账号已重新启用"));
+          await loadAccounts();
+        } catch (error) {
+          notify(messageOf(error), true);
+        } finally {
+          accountMutating.value = "";
+        }
+      }
+
+      async function restoreGames(account) {
+        if (!editable.value || accountCreating.value || accountMutating.value) return;
+        const disabled = Object.entries(account.games || {})
+          .filter(([, enabled]) => enabled === false)
+          .map(([key]) => key);
+        if (!disabled.length) return;
+        accountMutating.value = account.uid;
+        try {
+          await api("PATCH", `/accounts/${account.uid}`, {
+            games: Object.fromEntries(disabled.map(key => [key, true])),
+          });
+          notify(t(props.panel, "panel.accounts.gamesRestored", "已恢复全部游戏签到"));
+          await loadAccounts();
+        } catch (error) {
+          notify(messageOf(error), true);
+        } finally {
+          accountMutating.value = "";
         }
       }
 
@@ -1106,6 +1141,12 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
         const credentialSummary = t(props.panel, "panel.accounts.credentialSummary", "{configured}/{total} 项凭据")
           .replace("{configured}", String(configured.length))
           .replace("{total}", String(credentialFields.value.length));
+        const disabledGames = Object.entries(
+          account.games && typeof account.games === "object" ? account.games : {},
+        )
+          .filter(([, enabled]) => enabled === false)
+          .map(([key]) => key);
+        const mutating = accountMutating.value === account.uid;
         return h("article", { class: "sf-account-card", key: account.uid }, [
           h("div", { class: "sf-account-head" }, [
             h("div", { class: "sf-account-avatar" }, initials),
@@ -1121,6 +1162,23 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
               ]),
             ]),
             editable.value ? h("div", { class: "sf-account-actions" }, [
+              disabledGames.length
+                ? h("button", {
+                    class: "sf-btn sf-btn-ghost",
+                    type: "button",
+                    title: t(props.panel, "panel.accounts.restoreGamesHint", "旧版本关闭的游戏会重新参与签到"),
+                    disabled: mutating || accountCreating.value,
+                    onClick: () => restoreGames(account),
+                  }, t(props.panel, "panel.accounts.restoreGames", "恢复全部游戏"))
+                : null,
+              account.enabled
+                ? null
+                : h("button", {
+                    class: "sf-btn sf-btn-ghost",
+                    type: "button",
+                    disabled: mutating || accountCreating.value,
+                    onClick: () => enableAccount(account),
+                  }, t(props.panel, "panel.accounts.enable", "启用账号")),
               h("button", { class: "sf-btn sf-btn-ghost", type: "button", onClick: () => openManage(account) }, t(props.panel, "panel.accounts.manage", "填入凭证")),
             ]) : null,
           ]),
@@ -1131,6 +1189,9 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
                 labelFor(item.field),
               ])
             ),
+            disabledGames.length
+              ? h("span", { class: "sf-tag sf-tag-muted" }, t(props.panel, "panel.accounts.disabledGamesCount", "{count} 个游戏关闭").replace("{count}", String(disabledGames.length)))
+              : null,
             account.coinBlockedOn
               ? h("span", { class: "sf-tag sf-warn" }, t(props.panel, "panel.accounts.coinBlockedBadge", "米游币待验证"))
               : null,

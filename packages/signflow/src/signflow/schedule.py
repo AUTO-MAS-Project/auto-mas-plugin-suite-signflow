@@ -292,7 +292,9 @@ class SignScheduler:
                         if self._stopping:
                             break
                         if await self._fallback_needed():
-                            results = await self._plugin.run_sign_in(wait=True)
+                            results = await self._plugin.run_sign_in(
+                                wait=True, retry_failed=True
+                            )
                             if settings.notify and results:
                                 await self._notify(results)
                         await self._wait(1)
@@ -336,7 +338,12 @@ class SignScheduler:
                 elif not is_time_reached(now, settings.time):
                     # 主签到同理：被设置变更提前唤醒或时钟回调时不能抢先执行。
                     continue
-                results = await self._plugin.run_sign_in(wait=True)
+                if kind == "fallback":
+                    results = await self._plugin.run_sign_in(
+                        wait=True, retry_failed=True
+                    )
+                else:
+                    results = await self._plugin.run_sign_in(wait=True)
                 if settings.notify and results:
                     await self._notify(results)
                 # 同一天重复触发时 run_sign_in 会自行跳过已签账号，这里只兜底防止空转。

@@ -622,6 +622,110 @@ def test_legacy_late_sign_time_disables_default_fallback() -> None:
     assert normal.Sign.FallbackEnabled is True
 
 
+def _report_plugin(results: list[dict[str, object]], finished: str = "") -> Plugin:
+    plugin = _make_plugin(_FakeConfig())
+    plugin._facade = _Facade((_account(True),))
+    payload = {
+        "finished_at": finished or f"{TODAY}T08:00:00",
+        "results": results,
+    }
+    plugin._reports = SimpleNamespace(load=lambda: payload)
+    return plugin
+
+
+def test_fallback_plan_only_retries_retryable_failures() -> None:
+    """待验证/跳过不自动重试；有可重试失败时只跳过待验证平台。"""
+
+    pending_only = _report_plugin(
+        [{"account_uid": "uid", "platform": "森空岛", "status": "待验证"}]
+    )
+    assert pending_only._fallback_plan() == (False, {})
+    assert pending_only.has_unsigned_today() is False
+
+    skipped_only = _report_plugin(
+        [{"account_uid": "uid", "platform": "森空岛", "status": "跳过"}]
+    )
+    assert skipped_only._fallback_plan() == (False, {})
+
+    mixed = _report_plugin(
+        [
+            {"account_uid": "uid", "platform": "森空岛", "status": "待验证"},
+            {"account_uid": "uid", "platform": "米游社", "status": "失败"},
+        ]
+    )
+    assert mixed._fallback_plan() == (True, {"uid": {"森空岛"}})
+    assert mixed.has_unsigned_today() is True
+
+    stale = _report_plugin(
+        [{"account_uid": "uid", "platform": "森空岛", "status": "失败"}],
+        finished="2000-01-01T08:00:00",
+    )
+    # 过期报告不能证明今天尝试过；未签到账号仍需兜底。
+    assert stale._fallback_plan() == (True, {})
+
+
+def test_run_sign_in_fallback_passes_skip_platforms() -> None:
+    """兜底补跑把待验证平台清单传给签到门面，普通调用不带这些参数。"""
+
+    plugin = _report_plugin(
+        [
+            {"account_uid": "uid", "platform": "森空岛", "status": "待验证"},
+            {"account_uid": "uid", "platform": "米游社", "status": "失败"},
+        ]
+    )
+    plugin._reports = SimpleNamespace(
+        load=plugin._reports.load, save=lambda results: None
+    )
+    captured: list[dict[str, object]] = []
+
+    class _Sign:
+        async def run(
+            self,
+            force: bool = False,
+            *,
+            wait: bool = False,
+            retry_failed: bool = False,
+            skip_platforms: dict[str, set[str]] | None = None,
+        ):
+            captured.append(
+                {
+                    "force": force,
+                    "wait": wait,
+                    "retry_failed": retry_failed,
+                    "skip_platforms": skip_platforms,
+                }
+            )
+            return []
+
+    async def _sync() -> bool:
+        return True
+
+    plugin._sign = _Sign()
+    plugin._sync_tool_snapshot = _sync
+
+    asyncio.run(plugin.run_sign_in(wait=True, retry_failed=True))
+
+    assert captured == [
+        {
+            "force": False,
+            "wait": True,
+            "retry_failed": True,
+            "skip_platforms": {"uid": {"森空岛"}},
+        }
+    ]
+
+    captured.clear()
+    asyncio.run(plugin.run_sign_in(wait=True))
+    assert captured == [
+        {
+            "force": False,
+            "wait": True,
+            "retry_failed": False,
+            "skip_platforms": None,
+        }
+    ]
+
+
 def test_snapshot_values_count_enabled_accounts(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

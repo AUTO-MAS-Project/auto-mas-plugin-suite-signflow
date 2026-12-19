@@ -169,7 +169,12 @@ class SignFacade:
         return self._accounts
 
     async def run(
-        self, force: bool = False, *, wait: bool = False
+        self,
+        force: bool = False,
+        *,
+        wait: bool = False,
+        retry_failed: bool = False,
+        skip_platforms: dict[str, set[str]] | None = None,
     ) -> list[dict[str, object]]:
         """执行所有已配置平台的签到。
 
@@ -177,18 +182,36 @@ class SignFacade:
         加了锁，插件接管后必须补上，否则同一账号会被并发签到、轮换凭据也会互相
         覆盖。手动请求只做快速失败；定时触发传 `wait=True` 排队等锁，否则用户
         恰好在定时点前手动签到一次，就会把当天自动签到直接推到明天。
+
+        `retry_failed=True` 只由兜底补跑使用：忽略「今天已尝试」标记，但仍跳过
+        今日已完成账号；`skip_platforms` 按账号列出上次待人工验证的平台，补跑时
+        不再重复请求，只重试可自动恢复的失败项。
         """
 
         if wait:
             async with self._running:
-                return await self._run(force)
+                return await self._run(
+                    force,
+                    retry_failed=retry_failed,
+                    skip_platforms=skip_platforms,
+                )
 
         if self._running.locked():
             raise ValueError("游戏社区签到正在执行，请稍后重试")
         async with self._running:
-            return await self._run(force)
+            return await self._run(
+                force,
+                retry_failed=retry_failed,
+                skip_platforms=skip_platforms,
+            )
 
-    async def _run(self, force: bool = False) -> list[dict[str, object]]:
+    async def _run(
+        self,
+        force: bool = False,
+        *,
+        retry_failed: bool = False,
+        skip_platforms: dict[str, set[str]] | None = None,
+    ) -> list[dict[str, object]]:
         """执行所有已配置平台的签到。
 
         平台由本地注册表驱动，协议实现仍由宿主的 provider 模块完成。同一账号
@@ -215,6 +238,16 @@ class SignFacade:
             if not force and account.last_signed_on == today:
                 logger.debug(f"[{account_name}] 今日已签到，跳过")
                 continue
+            # 普通自动轮每天最多尝试一次，失败也算尝试；兜底补跑不受此限，
+            # 否则早上失败后晚上会被「今天已经试过」直接挡住。
+            if (
+                not force
+                and not retry_failed
+                and getattr(account, "last_attempt_on", "") == today
+            ):
+                logger.debug(f"[{account_name}] 今日已尝试过自动签到，跳过")
+                continue
+            skipped_platforms = set((skip_platforms or {}).get(account_uid, ()))
 
             tokens = {
                 provider.token_field: _raw_token(account, provider.token_field)
@@ -238,6 +271,11 @@ class SignFacade:
             configured = []
             disabled_providers: list[str] = []
             for provider in providers:
+                if provider.log_name in skipped_platforms:
+                    logger.debug(
+                        f"[{account_name}] 上次待人工验证，兜底跳过：{provider.log_name}"
+                    )
+                    continue
                 if not is_credential_configured(
                     runtime_tokens.get(provider.token_field, "")
                 ):
@@ -399,23 +437,29 @@ class SignFacade:
                     for platform in platforms
                 )
 
-            # 自动签到每天只尝试一次。失败也要记住当天的尝试，避免后续 MAS 任务反复请求；
-            # 手动签到使用 force=True，仍只在所有已配置平台完成后更新日期。
+            # 只有所有启用平台都真正完成才写「完成日期」；失败/待验证只写
+            # 「今天已尝试」，让普通自动轮不重复请求、晚间兜底仍能补可重试的失败。
             all_platforms_signed = all_enabled_platforms_signed(
                 results,
                 account_uid=account_uid,
                 enabled_platforms=enabled_platforms,
             )
-            should_mark_signed = bool(enabled_platforms) and (
-                not force or all_platforms_signed
-            )
-            if should_mark_signed:
+            if all_platforms_signed:
                 try:
                     # 多账号串行签到可能跨越 0 点，写入时重新取当前日期，
                     # 避免把新一天的签到记成旧日期导致次日误判。
                     await community.mark_signed(account_uid)
                 except Exception as error:
                     logger.warning(f"[{account_name}] 保存签到完成日期失败: {error}")
+            elif not force and configured:
+                mark_attempted = getattr(community, "mark_attempted", None)
+                if callable(mark_attempted):
+                    try:
+                        await mark_attempted(account_uid)
+                    except Exception as error:
+                        logger.warning(
+                            f"[{account_name}] 保存签到尝试日期失败: {error}"
+                        )
 
         if not results:
             logger.info("没有配置任何社区平台")

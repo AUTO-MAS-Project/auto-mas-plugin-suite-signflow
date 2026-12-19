@@ -160,7 +160,13 @@ class _IdlePlugin:
 
         return SimpleNamespace(enabled=False, time="08:00", notify=False)
 
-    async def run_sign_in(self, force: bool = False, *, wait: bool = False):
+    async def run_sign_in(
+        self,
+        force: bool = False,
+        *,
+        wait: bool = False,
+        retry_failed: bool = False,
+    ):
         raise AssertionError("关闭自动签到时不应触发签到")
 
 
@@ -205,7 +211,13 @@ def test_scheduler_queues_behind_a_manual_run_instead_of_skipping_today(
 
             return SimpleNamespace(enabled=True, time="08:00", notify=False)
 
-        async def run_sign_in(self, force: bool = False, *, wait: bool = False):
+        async def run_sign_in(
+            self,
+            force: bool = False,
+            *,
+            wait: bool = False,
+            retry_failed: bool = False,
+        ):
             calls.append(wait)
             return []
 
@@ -237,7 +249,13 @@ def test_scheduler_settings_change_recomputes_next_run(monkeypatch) -> None:
 
             return SimpleNamespace(enabled=True, time=state["time"], notify=False)
 
-        async def run_sign_in(self, force: bool = False, *, wait: bool = False):
+        async def run_sign_in(
+            self,
+            force: bool = False,
+            *,
+            wait: bool = False,
+            retry_failed: bool = False,
+        ):
             calls.append(wait)
             return []
 
@@ -285,7 +303,13 @@ def test_scheduler_stop_waits_for_running_round(monkeypatch) -> None:
 
             return SimpleNamespace(enabled=True, time="08:00", notify=False)
 
-        async def run_sign_in(self, force: bool = False, *, wait: bool = False):
+        async def run_sign_in(
+            self,
+            force: bool = False,
+            *,
+            wait: bool = False,
+            retry_failed: bool = False,
+        ):
             entered.set()
             await release.wait()
             finished.set()
@@ -329,7 +353,13 @@ def test_scheduler_runs_once_on_startup_when_enabled() -> None:
                 enabled=True, time="08:00", notify=False, run_on_startup=True
             )
 
-        async def run_sign_in(self, force: bool = False, *, wait: bool = False):
+        async def run_sign_in(
+            self,
+            force: bool = False,
+            *,
+            wait: bool = False,
+            retry_failed: bool = False,
+        ):
             calls.append(wait)
             return []
 
@@ -360,7 +390,13 @@ def test_scheduler_does_not_start_when_disabled_even_if_run_on_startup() -> None
                 enabled=False, time="08:00", notify=False, run_on_startup=True
             )
 
-        async def run_sign_in(self, force: bool = False, *, wait: bool = False):
+        async def run_sign_in(
+            self,
+            force: bool = False,
+            *,
+            wait: bool = False,
+            retry_failed: bool = False,
+        ):
             calls.append(wait)
             return []
 
@@ -396,7 +432,13 @@ def test_scheduler_fallback_skips_when_everything_is_signed(monkeypatch) -> None
         def has_unsigned_today(self) -> bool:
             return self.unsigned
 
-        async def run_sign_in(self, force: bool = False, *, wait: bool = False):
+        async def run_sign_in(
+            self,
+            force: bool = False,
+            *,
+            wait: bool = False,
+            retry_failed: bool = False,
+        ):
             calls.append(wait)
             return []
 
@@ -447,7 +489,13 @@ def test_scheduler_catches_fallback_after_main_crosses_fallback_time(
         def has_unsigned_today(self) -> bool:
             return unsigned["value"]
 
-        async def run_sign_in(self, force: bool = False, *, wait: bool = False):
+        async def run_sign_in(
+            self,
+            force: bool = False,
+            *,
+            wait: bool = False,
+            retry_failed: bool = False,
+        ):
             calls.append(clock["now"].strftime("%H:%M"))
             if len(calls) == 1:
                 # 主签到结束时已经跨过 22:00。
@@ -513,7 +561,13 @@ def test_scheduler_startup_does_not_run_when_stopped_before_start(monkeypatch) -
                 run_on_startup=True,
             )
 
-        async def run_sign_in(self, force: bool = False, *, wait: bool = False):
+        async def run_sign_in(
+            self,
+            force: bool = False,
+            *,
+            wait: bool = False,
+            retry_failed: bool = False,
+        ):
             calls.append(wait)
             return []
 
@@ -534,7 +588,13 @@ class _WaitingPlugin:
 
         return SimpleNamespace(enabled=True, time="08:00", notify=False)
 
-    async def run_sign_in(self, force: bool = False, *, wait: bool = False):
+    async def run_sign_in(
+        self,
+        force: bool = False,
+        *,
+        wait: bool = False,
+        retry_failed: bool = False,
+    ):
         raise AssertionError("未到触发时间不应签到")
 
 

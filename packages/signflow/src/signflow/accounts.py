@@ -69,6 +69,9 @@ class CommunityAccount:
     # 最近一次签到日期（本地时区的 YYYY-MM-DD）。签到插件据此跳过今日已签的账号，
     # 与宿主 `LastSignDate.strftime("%Y-%m-%d")` 的判据保持同一形态。
     last_signed_on: str = ""
+    # 最近一次自动签到尝试日期（YYYY-MM-DD）；只用于免重复与兜底判断，
+    # 失败时不会写进 last_signed_on。
+    last_attempt_on: str = ""
     # 米游币讨论区签到触发人机验证的日期；当天不再自动重试。
     coin_blocked_on: str = ""
     # 已展开的「平台:游戏」开关；未出现过的键视为开启。
@@ -195,6 +198,7 @@ class CommunityFacade:
             device_id=record.miyoushe_device_id,
             device_fp=record.miyoushe_device_fp,
             last_signed_on=record.signed_on(),
+            last_attempt_on=record.attempted_on(),
             # 熔断只对当天有效；隔天自动失效，避免旧的待验证标记一直挂着。
             coin_blocked_on=(
                 record.coin_blocked_on
@@ -264,6 +268,15 @@ class CommunityFacade:
         if record is None:
             return
         self._store.upsert(record.with_signed_on(datetime.now(tz=_UTC8)))
+        self._bump()
+
+    async def mark_attempted(self, account_uid: str) -> None:
+        """记录自动签到今日已尝试；失败时单独保存，不把尝试当完成。"""
+
+        record = self._store.get(account_uid)
+        if record is None:
+            return
+        self._store.upsert(record.with_attempt_on(datetime.now(tz=_UTC8)))
         self._bump()
 
     def mark_coin_blocked(self, account_uid: str, when: str) -> None:

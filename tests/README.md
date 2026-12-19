@@ -29,7 +29,7 @@ $env:AUTO_MAS_ROOT = "D:\GitHub\AUTO-MAS"
 Remove-Item Env:\AUTO_MAS_ROOT   # 用完就清，别写进全局环境变量
 ```
 
-预期结果：`277 passed`（含面板 Node 回归，需要 `node` 在 `PATH` 中；没有时该条会跳过）。
+预期结果：`282 passed`（含面板 Node 回归，需要 `node` 在 `PATH` 中；没有时该条会跳过）。
 
 ## 没有主仓克隆怎么办
 

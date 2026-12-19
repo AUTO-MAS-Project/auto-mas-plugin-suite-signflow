@@ -89,6 +89,13 @@ def _display_time(value: str) -> str:
     return value.replace("T", " ")[:16]
 
 
+def _is_retryable_failure(item: dict[str, object]) -> bool:
+    """这条结果是否属于可自动重试的失败；待验证与跳过不算。"""
+
+    status = str(item.get("status") or "").strip()
+    return status not in {"成功", "已签到", "跳过", "待验证"}
+
+
 def _report_counts(results: object) -> tuple[int, int, int, int, int]:
     """统计最近一轮成功、已签到、跳过、待验证与失败项数；未知状态归失败。"""
 
@@ -204,45 +211,105 @@ class Plugin(ToolPlugin):
 
         return self._facade
 
-    def has_unsigned_today(self) -> bool:
-        """当天是否还有启用的账号未签到，供兜底时间判断要不要补跑。
+    def _today_report_results(self) -> list[dict[str, object]]:
+        """只取今天的最近一轮结果；报告缺失或过期时返回空列表。"""
 
-        以账号组最近一次签到成功日期为准，不看报告：报告只代表最近一轮，
-        手动签到、上次运行失败后重试等情况都应以账号自身状态为准。
+        report = self._load_report()
+        if not isinstance(report, dict):
+            return []
+        finished = str(report.get("finished_at") or "")
+        if not finished.startswith(local_today()):
+            return []
+        results = report.get("results")
+        if not isinstance(results, list):
+            return []
+        return [item for item in results if isinstance(item, dict)]
+
+    def _fallback_plan(self) -> tuple[bool, dict[str, set[str]]]:
+        """计算兜底是否需要补跑，以及每个账号要跳过哪些待验证平台。
+
+        成功以 `last_signed_on` 为准；今天尝试过但失败的账号，只有在最近一轮
+        存在可重试失败时才补跑。仅「待验证」（需人工处理）或「跳过」（没有可签
+        角色）的账号不自动重试；失败的账号里若同时有平台待验证，只跳过那些
+        待验证平台，其余失败平台照常重试。
         """
 
         facade = getattr(self, "_facade", None)
         if facade is None:
             # 测试或预览环境没有账号门面时按「需要补跑」处理，宁可多跑一轮。
-            return True
+            return True, {}
         today = local_today()
-        return any(
-            bool(getattr(item, "enabled", False))
-            and getattr(item, "last_signed_on", "") != today
+        unsigned = [
+            item
             for item in facade.accounts()
-        )
+            if bool(getattr(item, "enabled", False))
+            and getattr(item, "last_signed_on", "") != today
+        ]
+        if not unsigned:
+            return False, {}
+        results = self._today_report_results()
+        need = False
+        skip: dict[str, set[str]] = {}
+        for item in unsigned:
+            uid = str(getattr(item, "uid", ""))
+            mine = [
+                result
+                for result in results
+                if str(result.get("account_uid") or "") == uid
+            ]
+            if not mine:
+                # 今天还没尝试过（或没有报告）：兜底照常补跑。
+                need = True
+                continue
+            pending = {
+                str(result.get("platform") or "")
+                for result in mine
+                if str(result.get("status") or "").strip() == "待验证"
+            }
+            if any(_is_retryable_failure(result) for result in mine):
+                need = True
+                if pending:
+                    skip[uid] = pending
+        return need, skip
+
+    def has_unsigned_today(self) -> bool:
+        """当天是否还有需要兜底补跑的启用账号。"""
+
+        return self._fallback_plan()[0]
 
     async def run_sign_in(
-        self, force: bool = False, *, wait: bool = False
+        self,
+        force: bool = False,
+        *,
+        wait: bool = False,
+        retry_failed: bool = False,
     ) -> list[dict[str, object]]:
         """执行一轮社区签到。
 
         本插件持有账号与签到编排，页面、调度与外部调用都经这个方法触发；
         结果列表由调用方决定落盘与展示形式。`wait` 只给定时触发用：排队等
-        手头那轮跑完，而不是把当天这次机会直接让掉。
+        手头那轮跑完，而不是把当天这次机会直接让掉。`retry_failed` 只给兜底
+        补跑使用：忽略今日已尝试标记，跳过上次待验证的平台，只重试可恢复的失败。
         """
 
         from auto_mas_core.host.core import ChangeGate
 
+        skip_platforms: dict[str, set[str]] | None = None
+        if retry_failed and not force:
+            _, skip_platforms = self._fallback_plan()
+        sign_kwargs: dict[str, object] = {}
+        if retry_failed or skip_platforms:
+            sign_kwargs["retry_failed"] = retry_failed
+            sign_kwargs["skip_platforms"] = skip_platforms
         # 旧宿主 SDK 还没有插件工作准入时保持原行为，避免配套升级顺序让签到
         # 整体不可用；配套宿主提供后，只登记这一轮实际签到（含排队等锁），
         # 不把常驻调度循环算作工作，宿主排空时据此等待这一轮结束。
         plugin_operation = getattr(ChangeGate, "plugin_operation", None)
         if plugin_operation is None:
-            results = await self._sign.run(force=force, wait=wait)
+            results = await self._sign.run(force=force, wait=wait, **sign_kwargs)
         else:
             async with plugin_operation():
-                results = await self._sign.run(force=force, wait=wait)
+                results = await self._sign.run(force=force, wait=wait, **sign_kwargs)
         if results:
             self._reports.save(results)
         # 结果落盘后再同步快照，TAG 与最近签到摘要才会带上这一轮。
