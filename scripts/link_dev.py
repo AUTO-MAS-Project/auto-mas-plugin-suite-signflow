@@ -11,7 +11,6 @@ from __future__ import annotations
 
 import argparse
 import os
-import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -50,28 +49,23 @@ def _link(source: Path, target: Path) -> None:
     print(f"已联接：{target} -> {source}")
 
 
-def _unlink(target: Path) -> None:
-    """移除联接，不触碰源目录内容。"""
+def _unlink(source: Path, target: Path) -> bool:
+    """只卸下指向本项目包的符号链接或目录联接，不删除普通目录。"""
 
     if not os.path.lexists(target):
-        return
-    joined = target.is_symlink()
-    if sys.platform == "win32" and not joined:
-        # junction 不是符号链接，rmdir 只卸联接，不会删源目录。
-        result = subprocess.run(
-            ["cmd", "/c", "rmdir", str(target)],
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-        if result.returncode != 0:
-            # 不是联接时按普通目录保留，避免误删源码。
-            raise SystemExit(
-                f"目标不是目录联接，未删除：{target}\n{result.stderr or result.stdout}"
-            )
+        return True
+    if (
+        not (target.is_symlink() or target.is_junction())
+        or target.resolve() != source.resolve()
+    ):
+        print(f"目标不是本项目的目录联接，未删除：{target}", file=sys.stderr)
+        return False
+    if target.is_symlink():
+        target.unlink()
     else:
-        shutil.rmtree(target)
+        target.rmdir()
     print(f"已移除：{target}")
+    return True
 
 
 def main() -> int:
@@ -97,16 +91,18 @@ def main() -> int:
             "请改指宿主仓库，而不是插件仓库或其它目录。"
         )
 
+    success = True
     for name in PACKAGES:
         source = root / "packages" / name
         if not (source / "pyproject.toml").is_file():
             raise SystemExit(f"缺少包工程：{source}")
         target = plugins / name
         if args.unlink:
-            _unlink(target)
+            if not _unlink(source, target):
+                success = False
         else:
             _link(source, target)
-    return 0
+    return 0 if success else 1
 
 
 if __name__ == "__main__":
