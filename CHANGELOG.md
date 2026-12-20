@@ -30,6 +30,7 @@
 ### Changed
 
 - 插件 UI 清单只登记 `tools` 表面的 `workbench` 单页工作台（`panelApi: 2`）；旧的 `settings` 页、整页 `index.html` / `app.js` / `app.css` 与 `/page` 兼容页一并移除。签到设置改由 `GET/POST /api/plugin/signflow/settings` 读写，工作台只保留「启用游戏社区」、签到时间与兜底时间三项并自动保存。
+- 立即签到后的结果区改为重新读取日报：本轮只返回空结果或部分账号时，保留并展示当天已有记录，不再用本轮返回覆盖；读取失败时也保留已有结果。
 - 平台注册表新增稳定 `platform_id` 与 `label_key`：`skland`、`miyoushe`、`cloud_genshin`、`kuro`、`taygedo`，供面板与外部消费者使用，不再依赖中文平台名做标识。
 - 米游币签到只保留讨论区签到：经确认阅读、点赞、分享不再产生有效收益，移除对应的帖子列表、阅读、点赞与分享请求，只按 `continuous_sign` 判断完成状态。
 - 米游币 `signIn` 请求头对齐米游社 App 讨论区链路：补齐 `x-rpc-verify_key`、`x-rpc-csm_source`、`x-rpc-app_id`、`x-rpc-h265_supported` 与可选 `x-rpc-device_fp`，UA 统一为 `okhttp/4.9.3`。

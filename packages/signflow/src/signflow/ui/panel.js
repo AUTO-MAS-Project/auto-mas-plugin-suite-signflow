@@ -252,7 +252,7 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
         try {
           lastResult.value = await api("GET", "/sign/result");
         } catch (_) {
-          lastResult.value = null;
+          // 读取失败时保留已有结果，避免一次网络抖动把整天记录清空。
         }
       }
 
@@ -947,11 +947,10 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
         signing.value = true;
         try {
           const data = await api("POST", "/sign/run", { force: Boolean(forceSign.value) });
-          lastResult.value = {
-            finishedAt: new Date().toISOString(),
-            results: Array.isArray(data.results) ? data.results : [],
-          };
+          // 本轮提示保留在 toast；结果区重新读取日报，空跑或只处理部分账号时
+          // 不会用本轮返回覆盖当天已有结果。
           notify(data.message || t(props.panel, "panel.sign.done", "签到完成"));
+          await loadLastResult();
           await loadAccounts();
         } catch (error) {
           notify(messageOf(error), true);
