@@ -235,7 +235,6 @@ class SignFacade:
             if retry_failed and previous_results
             else []
         )
-        processed_uids: set[str] = set()
         today = datetime.now(tz=UTC8).strftime("%Y-%m-%d")
         community = self._facade()
         providers = get_community_sign_providers()
@@ -273,7 +272,6 @@ class SignFacade:
             ):
                 logger.debug(f"[{account_name}] 不在本次兜底补跑范围，跳过")
                 continue
-            processed_uids.add(account_uid)
             skipped_platforms = set((skip_platforms or {}).get(account_uid, ()))
 
             tokens = {
@@ -522,24 +520,6 @@ class SignFacade:
                         logger.warning(
                             f"[{account_name}] 保存签到尝试日期失败: {error}"
                         )
-
-        if previous:
-            # 报告与通知按「当天合并结果」落盘：本轮重跑的平台用新结果替换，
-            # 未重跑的账号/平台沿用较早结果，保留尚未解决的失败与待验证项。
-            current_by_uid: dict[str, set[str]] = {}
-            for item in results:
-                uid = str(item.get("account_uid") or "")
-                platform = str(item.get("platform") or "")
-                if uid and platform:
-                    current_by_uid.setdefault(uid, set()).add(platform)
-            carried = [
-                item
-                for item in previous
-                if str(item.get("account_uid") or "") not in processed_uids
-                or str(item.get("platform") or "")
-                not in current_by_uid.get(str(item.get("account_uid") or ""), set())
-            ]
-            results = carried + results
 
         if not results:
             logger.info("没有配置任何社区平台")

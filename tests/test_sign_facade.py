@@ -495,8 +495,8 @@ def test_fallback_merges_previous_platforms_for_completion(
     assert [call[0] for call in calls] == ["MiyousheToken"]
     assert community.marked == ["uid-1"]
     assert community.attempted == []
+    # 返回值只包含本轮实际请求的平台；旧平台结果留在原日报，由插件层合并保存。
     assert {(item["platform"], item["status"]) for item in results} == {
-        ("森空岛", "成功"),
         ("米游社", "成功"),
     }
 
@@ -560,9 +560,45 @@ def test_fallback_keeps_unresolved_failure_across_platforms(
     assert community.marked == []
     assert community.attempted == ["uid-1"]
     assert {(item["platform"], item["status"]) for item in results} == {
-        ("森空岛", "成功"),
         ("米游社", "失败"),
     }
+
+
+def test_fallback_returns_empty_when_no_account_has_work(monkeypatch: Any) -> None:
+    """A 已签、B 无凭据可执行：兜底不产生新结果，调用方不得刷新报告或通知。"""
+
+    signed = _FakeAccount(
+        "uid-a",
+        tokens={"SklandToken": "a"},
+        last_signed_on=TODAY,
+        last_attempt_on=TODAY,
+    )
+    empty = _FakeAccount("uid-b", tokens={}, last_attempt_on=TODAY)
+    community = _FakeCommunity([signed, empty])
+    calls = _install(
+        monkeypatch,
+        [_FakeProvider("SklandToken", "森空岛")],
+        {"SklandToken": _FakeRun(platforms=("森空岛",))},
+    )
+
+    results = asyncio.run(
+        SignFacade(community).run(
+            retry_failed=True,
+            retry_accounts={"uid-b"},
+            previous_results=[
+                {
+                    "account_uid": "uid-a",
+                    "platform": "森空岛",
+                    "status": "成功",
+                }
+            ],
+        )
+    )
+
+    assert results == []
+    assert calls == []
+    assert community.marked == []
+    assert community.attempted == []
 
 
 def test_auto_success_marks_completion_without_attempt(monkeypatch: Any) -> None:

@@ -868,6 +868,60 @@ def test_fallback_noop_after_manual_completes_does_not_overwrite() -> None:
     assert asyncio.run(plugin.run_sign_in(wait=True, retry_failed=True)) == []
 
 
+def test_fallback_empty_round_does_not_save_report() -> None:
+    """A 已签、B 未配置服务：兜底拿到空结果时不刷新日报、不触发通知。"""
+
+    plugin = _make_plugin(_FakeConfig())
+    plugin._facade = _Facade(
+        (
+            _account(True, TODAY, uid="uid-a"),
+            _account(True, uid="uid-b"),
+        )
+    )
+    saved: list[dict[str, object]] = []
+    plugin._reports = SimpleNamespace(
+        load=lambda: {
+            "finished_at": f"{TODAY}T08:00:00",
+            "results": [
+                {"account_uid": "uid-a", "platform": "森空岛", "status": "成功"}
+            ],
+        },
+        save=lambda results: saved.extend(results),
+    )
+    captured: dict[str, object] = {}
+
+    class _Sign:
+        async def run(
+            self,
+            force: bool = False,
+            *,
+            wait: bool = False,
+            retry_failed: bool = False,
+            retry_accounts: set[str] | None = None,
+            skip_platforms: dict[str, set[str]] | None = None,
+            previous_results: list[dict[str, object]] | None = None,
+        ):
+            captured.update(
+                {
+                    "retry_failed": retry_failed,
+                    "retry_accounts": retry_accounts,
+                    "previous_results": previous_results,
+                }
+            )
+            return []
+
+    async def _sync() -> bool:
+        return True
+
+    plugin._sign = _Sign()
+    plugin._sync_tool_snapshot = _sync
+
+    assert asyncio.run(plugin.run_sign_in(wait=True, retry_failed=True)) == []
+    assert captured["retry_failed"] is True
+    assert captured["retry_accounts"] == {"uid-b"}
+    assert saved == []
+
+
 def test_snapshot_values_count_enabled_accounts(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
