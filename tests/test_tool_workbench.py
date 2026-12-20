@@ -531,9 +531,9 @@ def test_settings_check_host_ui(monkeypatch: pytest.MonkeyPatch) -> None:
     assert raised.value.status_code == 403
 
 
-def _account(enabled: bool, signed_on: str = "") -> CommunityAccount:
+def _account(enabled: bool, signed_on: str = "", uid: str = "uid") -> CommunityAccount:
     return CommunityAccount(
-        uid="uid",
+        uid=uid,
         name="账号",
         enabled=enabled,
         tokens={},
@@ -767,6 +767,105 @@ def test_run_sign_in_fallback_passes_skip_platforms() -> None:
             "previous_results": None,
         }
     ]
+
+
+def test_fallback_plan_only_selects_accounts_with_retryable_failure() -> None:
+    """A 全跳过、B 失败时只补跑 B；A 不应因为别处失败被捎带查询。"""
+
+    plugin = _make_plugin(_FakeConfig())
+    plugin._facade = _Facade(
+        (
+            _account(True, uid="uid-a"),
+            _account(True, uid="uid-b"),
+            _account(True, TODAY, uid="uid-c"),
+        )
+    )
+    payload = {
+        "finished_at": f"{TODAY}T08:00:00",
+        "results": [
+            {"account_uid": "uid-a", "platform": "森空岛", "status": "跳过"},
+            {"account_uid": "uid-b", "platform": "米游社", "status": "失败"},
+            {"account_uid": "uid-c", "platform": "森空岛", "status": "成功"},
+        ],
+    }
+    plugin._reports = SimpleNamespace(load=lambda: payload)
+    assert plugin._fallback_plan() == (True, {"uid-b"}, {})
+
+
+def test_report_merge_keeps_other_accounts_results() -> None:
+    """本轮只更新 B 时，保存报告不能丢掉同日 A 的旧结果。"""
+
+    plugin = _make_plugin(_FakeConfig())
+    old = [
+        {"account_uid": "uid-a", "platform": "森空岛", "status": "跳过"},
+        {"account_uid": "uid-b", "platform": "米游社", "status": "失败"},
+    ]
+    saved: list[dict[str, object]] = []
+    plugin._reports = SimpleNamespace(
+        load=lambda: {"finished_at": f"{TODAY}T08:00:00", "results": old},
+        save=lambda results: saved.extend(results),
+    )
+
+    plugin._save_round_results(
+        [{"account_uid": "uid-b", "platform": "米游社", "status": "成功"}]
+    )
+
+    assert {
+        (item["account_uid"], item["platform"], item["status"]) for item in saved
+    } == {
+        ("uid-a", "森空岛", "跳过"),
+        ("uid-b", "米游社", "成功"),
+    }
+
+
+def test_report_merge_replaces_only_run_platform() -> None:
+    """同账号重跑某平台时用新结果替换旧失败，其它平台旧结果保留。"""
+
+    plugin = _make_plugin(_FakeConfig())
+    old = [
+        {"account_uid": "uid-1", "platform": "森空岛", "status": "成功"},
+        {"account_uid": "uid-1", "platform": "米游社", "status": "失败"},
+    ]
+    saved: list[dict[str, object]] = []
+    plugin._reports = SimpleNamespace(
+        load=lambda: {"finished_at": f"{TODAY}T08:00:00", "results": old},
+        save=lambda results: saved.extend(results),
+    )
+
+    plugin._save_round_results(
+        [{"account_uid": "uid-1", "platform": "米游社", "status": "成功"}]
+    )
+
+    assert {(item["platform"], item["status"]) for item in saved} == {
+        ("森空岛", "成功"),
+        ("米游社", "成功"),
+    }
+
+
+def test_fallback_noop_after_manual_completes_does_not_overwrite() -> None:
+    """等锁期间手动轮已完成当天签到：兜底静默返回，不请求也不覆盖报告。"""
+
+    plugin = _make_plugin(_FakeConfig())
+    plugin._facade = _Facade((_account(True, TODAY),))
+    plugin._reports = SimpleNamespace(
+        load=lambda: {
+            "finished_at": f"{TODAY}T08:00:00",
+            "results": [{"account_uid": "uid", "platform": "森空岛", "status": "成功"}],
+        },
+        save=lambda results: (_ for _ in ()).throw(AssertionError("不应保存旧结果")),
+    )
+
+    class _NeverRun:
+        async def run(self, *args, **kwargs):
+            raise AssertionError("当天已签完不应再请求签到")
+
+    async def _sync() -> bool:
+        return True
+
+    plugin._sign = _NeverRun()
+    plugin._sync_tool_snapshot = _sync
+
+    assert asyncio.run(plugin.run_sign_in(wait=True, retry_failed=True)) == []
 
 
 def test_snapshot_values_count_enabled_accounts(

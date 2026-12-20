@@ -166,6 +166,10 @@ class Plugin(ToolPlugin):
         )
         self._reports = ReportStore()
         self._scheduler = SignScheduler(self)
+        # 同一插件的签到轮次（手动/定时/启动/兜底）串行执行，且报告合并与读取
+        # 都在锁内完成：兜底等锁后必须看到手动轮的最新结果，未被本轮请求的
+        # 账号/平台也不能被整表覆盖。
+        self._run_lock = asyncio.Lock()
 
     def sign_settings(self) -> SimpleNamespace:
         """返回签到调度设置；无配置时视为关闭，避免测试或预览环境自动跑签到。"""
@@ -227,6 +231,39 @@ class Plugin(ToolPlugin):
         if not isinstance(results, list):
             return []
         return [item for item in results if isinstance(item, dict)]
+
+    def _save_round_results(self, results: list[dict[str, object]]) -> None:
+        """把本轮结果与本日已有报告按账号/平台合并后落盘。
+
+        普通自动轮可能只请求新增账号或补跑账号；未在本次请求里的账号/平台沿用
+        本日较早一轮结果，避免整表替换把其它账号的记录冲掉。同一账号同一平台
+        在本轮有结果时，用本轮结果替换旧结果。
+        """
+
+        latest = self._load_report()
+        merged = list(results)
+        if isinstance(latest, dict):
+            finished = str(latest.get("finished_at") or "")
+            old = latest.get("results")
+            if finished.startswith(local_today()) and isinstance(old, list):
+
+                def _key(item: dict[str, object]) -> tuple[str, str]:
+                    uid = str(item.get("account_uid") or "")
+                    platform = str(item.get("platform") or "")
+                    if platform:
+                        return (uid, platform)
+                    return ("", str(item.get("account") or ""))
+
+                current_keys = {
+                    _key(item) for item in results if isinstance(item, dict)
+                }
+                kept = [
+                    item
+                    for item in old
+                    if isinstance(item, dict) and _key(item) not in current_keys
+                ]
+                merged = kept + merged
+        self._reports.save(merged)
 
     def _fallback_plan(
         self,
@@ -307,40 +344,61 @@ class Plugin(ToolPlugin):
         本插件持有账号与签到编排，页面、调度与外部调用都经这个方法触发；
         结果列表由调用方决定落盘与展示形式。`wait` 只给定时触发用：排队等
         手头那轮跑完，而不是把当天这次机会直接让掉。`retry_failed` 只给兜底
-        补跑使用：忽略今日已尝试标记，跳过上次待验证的平台，只重试可恢复的失败。
+        补跑使用：忽略今日已尝试标记，跳过已完成或仅剩人工处理的平台，只重跑
+        存在可重试必做失败的账号。
+
+        同一插件的签到轮次由 `_run_lock` 串行化；兜底在拿到锁后才重新计算补跑
+        计划并读取最新日报，期间手动轮已完成时直接静默结束，不再用旧日报覆盖
+        新结果，也不发送重复通知。
         """
 
         from auto_mas_core.host.core import ChangeGate
 
-        retry_accounts: set[str] | None = None
-        skip_platforms: dict[str, set[str]] | None = None
-        previous_results: list[dict[str, object]] | None = None
-        if retry_failed and not force:
-            _, retry_accounts, skip_platforms = self._fallback_plan()
-            previous_results = self._today_report_results()
-        sign_kwargs: dict[str, object] = {}
-        if retry_failed:
-            sign_kwargs = {
-                "retry_failed": retry_failed,
-                "retry_accounts": retry_accounts,
-                "skip_platforms": skip_platforms,
-                "previous_results": previous_results,
-            }
+        run_lock = getattr(self, "_run_lock", None)
+        if run_lock is None:
+            run_lock = asyncio.Lock()
+            self._run_lock = run_lock
+
+        async def _execute() -> list[dict[str, object]]:
+            if wait:
+                await run_lock.acquire()
+            else:
+                if run_lock.locked():
+                    raise ValueError("游戏社区签到正在执行，请稍后重试")
+                await run_lock.acquire()
+            try:
+                sign_kwargs: dict[str, object] = {}
+                if retry_failed and not force:
+                    _, retry_accounts, skip_platforms = self._fallback_plan()
+                    if not retry_accounts:
+                        # 等锁期间当天签到已被手动轮完成：本轮不请求、不写报告、
+                        # 不触发通知，保留最新成功结果。
+                        return []
+                    previous_results = self._today_report_results()
+                    sign_kwargs = {
+                        "retry_failed": True,
+                        "retry_accounts": retry_accounts,
+                        "skip_platforms": skip_platforms,
+                        "previous_results": previous_results,
+                    }
+                results = await self._sign.run(force=force, wait=wait, **sign_kwargs)
+                if results:
+                    self._save_round_results(results)
+                # 结果落盘后再同步快照，TAG 与最近签到摘要才会带上这一轮。
+                if not await self._sync_tool_snapshot():
+                    self._request_snapshot_sync()
+                return results
+            finally:
+                run_lock.release()
+
         # 旧宿主 SDK 还没有插件工作准入时保持原行为，避免配套升级顺序让签到
         # 整体不可用；配套宿主提供后，只登记这一轮实际签到（含排队等锁），
         # 不把常驻调度循环算作工作，宿主排空时据此等待这一轮结束。
         plugin_operation = getattr(ChangeGate, "plugin_operation", None)
         if plugin_operation is None:
-            results = await self._sign.run(force=force, wait=wait, **sign_kwargs)
-        else:
-            async with plugin_operation():
-                results = await self._sign.run(force=force, wait=wait, **sign_kwargs)
-        if results:
-            self._reports.save(results)
-        # 结果落盘后再同步快照，TAG 与最近签到摘要才会带上这一轮。
-        if not await self._sync_tool_snapshot():
-            self._request_snapshot_sync()
-        return results
+            return await _execute()
+        async with plugin_operation():
+            return await _execute()
 
     async def on_enable(self) -> None:
         """插件启用时把宿主账号与签到开关搬进来。
