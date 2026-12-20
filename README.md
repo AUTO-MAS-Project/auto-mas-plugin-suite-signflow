@@ -125,7 +125,7 @@ python -m build --outdir dist packages/signflow
 `signflow-token` 各配置一次受信发布者（Environment 填 `pypi`），
 仓库侧不需要保存任何 PyPI 密钥。
 
-插件包声明 `auto-mas-core>=5.10.0b2.dev6,<6`：这一版宿主仍提供插件门牌，插件协议版本为 `6`；在 `5.10.0b2` 正式发布前，CI 以 `sdk/v5.10.0b2.dev6` 宿主标签做安装验收，`b2` 发布后同时覆盖最低 `dev6` 与最新 `b2`。
+插件包声明 `auto-mas-core>=5.10.0b2,<6`：这一版宿主仍提供插件门牌，插件协议版本为 `6`；在 `5.10.0b2` 正式 SDK 标签发布前，PR/分支 CI 以显式指定的候选宿主提交（#2641 HEAD）做提前验收，不降低发行包依赖下限；`b2` 标签发布后 CI 自动改用正式 SDK 标签。
 社区账号字段 `GameSign_Accounts` 已随本插件迁出宿主配置，改由插件自己的
 `data/signflow/accounts.json` 持有。
 

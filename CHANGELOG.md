@@ -40,7 +40,7 @@
 - 工具页插件路由避开宿主保留的 `/ui` 前缀：自定义面板与签到设置接口都挂在 `/api/plugin/signflow/*` 下。
 - 签到执行并入核心插件 `signflow`：账号遍历、平台调用、凭据回写与完成日期标记不再跨插件调用，`signflow-sign` 包随之移除，发布改为四包 lockstep。
 - 插件不再依赖宿主私有模块：账号存储、签到平台注册表、森空岛结果归一化、社区 HTTP 客户端与全部平台协议实现随核心插件分发，宿主 `app/tools/common/community/` 可以整体移除。
-- 账号存储迁到插件自己的 `data/signflow/accounts.json`（DPAPI 加密凭据），宿主 `GameSign_Accounts` 字段随社区迁移删除；依赖下限保持 `auto-mas-core>=5.10.0b2.dev6,<6`（`5.10.0b2` 发布前 CI 以 `sdk/v5.10.0b2.dev6` 做安装验收），该版本仍提供插件门牌与协议版本 `6`。
+- 账号存储迁到插件自己的 `data/signflow/accounts.json`（DPAPI 加密凭据），宿主 `GameSign_Accounts` 字段随社区迁移删除；依赖下限保持 `auto-mas-core>=5.10.0b2,<6`（`5.10.0b2` 正式 SDK 标签发布前，PR/分支 CI 以显式指定的候选宿主提交做提前验收），该版本仍提供插件门牌与协议版本 `6`。
 - 插件词表统一为 `i18n/zh-CN.json`、`en-US.json`、`ja-JP.json`，并补齐日语。
 - 核心插件的五个写端点（抽卡读取、凭据刷新、短信登录三步）增加来源校验：只接受本机请求，跨站来源或冒用其它插件面板身份一律 403。
 - 日常便笺采集（平台协议、角色发现、并发查询、串行锁与 240s / 30s 两级缓存）从 AUTO-MAS 本体迁入 `signflow-notes`，插件不再向宿主转发，不依赖 `signflow.activity`。

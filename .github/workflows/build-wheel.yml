@@ -18,6 +18,12 @@ on:
 permissions:
   contents: read
 
+# 正式 SDK 标签（>5.10.0b2）尚未发布时的提前验收候选宿主：显式指定提交，
+# 只用于 PR/分支 CI；不改变发行包 auto-mas-core 依赖下限，发布标签构建仍严格要求正式 SDK 标签。
+env:
+  SDK_CANDIDATE_HOST_SHA: e2b40397e618b3a6ba5c2d0e3b0b4cbf1614a7fd
+  SDK_CANDIDATE_HOST_LABEL: candidate-2641
+
 jobs:
   build:
     name: 检查源码并打包
@@ -151,14 +157,24 @@ jobs:
               if all(spec.contains(version, prereleases=True) for spec in constraints):
                   if candidates.setdefault(version, sha) != sha:
                       raise SystemExit(f"SDK {version} 存在冲突标签")
-          if not candidates:
-              spec = ", ".join(sorted(map(str, requirements)))
-              raise SystemExit(f"找不到满足 {spec} 的 SDK 标签，请核对声明或主仓同步记录")
-          hosts = [
-              {"version": str(v), "sha": candidates[v]}
-              for v in sorted({min(candidates), max(candidates)})
-          ]
-          print("验收宿主", hosts)
+          if candidates:
+              hosts = [
+                  {"version": str(v), "sha": candidates[v]}
+                  for v in sorted({min(candidates), max(candidates)})
+              ]
+              print("验收宿主", hosts)
+          else:
+              # 正式 SDK 标签未发布时，PR/分支可回退到显式指定的候选宿主提交做提前验收；
+              # 发布标签构建必须匹配正式 SDK 标签，避免把未验收提交当成发布配套。
+              candidate_sha = os.environ.get("SDK_CANDIDATE_HOST_SHA", "").strip()
+              candidate_label = os.environ.get("SDK_CANDIDATE_HOST_LABEL", "candidate").strip() or "candidate"
+              if os.environ.get("GITHUB_REF_TYPE") == "tag" or not candidate_sha:
+                  spec = ", ".join(sorted(map(str, requirements)))
+                  raise SystemExit(f"找不到满足 {spec} 的 SDK 标签，请核对声明或主仓同步记录")
+              if not re.fullmatch(r"[0-9a-f]{40}", candidate_sha):
+                  raise SystemExit(f"候选宿主提交无效：{candidate_sha}")
+              hosts = [{"version": candidate_label, "sha": candidate_sha}]
+              print("官方 SDK 标签未发布，使用候选宿主", hosts)
           with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
               print("hosts=" + json.dumps(hosts), file=output)
           PYCODE
