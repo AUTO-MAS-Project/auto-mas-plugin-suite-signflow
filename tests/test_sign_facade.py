@@ -356,6 +356,215 @@ def test_fallback_retry_ignores_attempt_marker_and_skips_pending(
     assert community.attempted == ["uid-1"]
 
 
+def test_fallback_retry_only_runs_requested_accounts(monkeypatch: Any) -> None:
+    """一个账号失败不能捎带重跑当天无需补签（如全跳过）的其它账号。"""
+
+    skipped_account = _FakeAccount(
+        "uid-a", tokens={"SklandToken": "a"}, last_attempt_on=TODAY
+    )
+    failed_account = _FakeAccount(
+        "uid-b", tokens={"MiyousheToken": "b"}, last_attempt_on=TODAY
+    )
+    community = _FakeCommunity([skipped_account, failed_account])
+    calls = _install(
+        monkeypatch,
+        [
+            _FakeProvider("SklandToken", "森空岛"),
+            _FakeProvider("MiyousheToken", "米游社"),
+        ],
+        {
+            "SklandToken": _FakeRun(
+                results=[
+                    {
+                        "account_uid": "uid-a",
+                        "platform": "森空岛",
+                        "status": "跳过",
+                    }
+                ],
+                platforms=("森空岛",),
+            ),
+            "MiyousheToken": _FakeRun(
+                results=[
+                    {
+                        "account_uid": "uid-b",
+                        "platform": "米游社",
+                        "status": "成功",
+                    }
+                ],
+                platforms=("米游社",),
+            ),
+        },
+    )
+
+    asyncio.run(
+        SignFacade(community).run(
+            retry_failed=True,
+            retry_accounts={"uid-b"},
+            previous_results=[
+                {
+                    "account_uid": "uid-a",
+                    "platform": "森空岛",
+                    "status": "跳过",
+                },
+                {
+                    "account_uid": "uid-b",
+                    "platform": "米游社",
+                    "status": "失败",
+                },
+            ],
+        )
+    )
+
+    assert [call[0] for call in calls] == ["MiyousheToken"]
+    assert community.marked == ["uid-b"]
+    assert community.attempted == []
+
+
+def test_fallback_merges_previous_platforms_for_completion(
+    monkeypatch: Any,
+) -> None:
+    """兜底跳过已完成平台后，仍按当天合并结果判断完成并保留旧结果。"""
+
+    previous = [
+        {
+            "account": "主号/森空岛",
+            "account_uid": "uid-1",
+            "game": "明日方舟",
+            "platform": "森空岛",
+            "status": "成功",
+            "reason": "",
+        },
+        {
+            "account": "主号/米游社",
+            "account_uid": "uid-1",
+            "game": "原神",
+            "platform": "米游社",
+            "status": "失败",
+            "reason": "网络错误",
+        },
+    ]
+    account = _FakeAccount(
+        "uid-1",
+        tokens={"SklandToken": "sk", "MiyousheToken": "mi"},
+        last_attempt_on=TODAY,
+    )
+    community = _FakeCommunity([account])
+    calls = _install(
+        monkeypatch,
+        [
+            _FakeProvider("SklandToken", "森空岛"),
+            _FakeProvider("MiyousheToken", "米游社"),
+        ],
+        {
+            "SklandToken": _FakeRun(
+                results=[
+                    {
+                        "account_uid": "uid-1",
+                        "platform": "森空岛",
+                        "status": "成功",
+                    }
+                ],
+                platforms=("森空岛",),
+            ),
+            "MiyousheToken": _FakeRun(
+                results=[
+                    {
+                        "account": "主号/原神",
+                        "account_uid": "uid-1",
+                        "game": "原神",
+                        "platform": "米游社",
+                        "status": "成功",
+                        "reason": "",
+                    }
+                ],
+                platforms=("米游社",),
+            ),
+        },
+    )
+
+    results = asyncio.run(
+        SignFacade(community).run(
+            retry_failed=True,
+            retry_accounts={"uid-1"},
+            skip_platforms={"uid-1": {"森空岛"}},
+            previous_results=previous,
+        )
+    )
+
+    # 只重跑失败平台；另一平台的旧成功结果保留，合并后判为完成。
+    assert [call[0] for call in calls] == ["MiyousheToken"]
+    assert community.marked == ["uid-1"]
+    assert community.attempted == []
+    assert {(item["platform"], item["status"]) for item in results} == {
+        ("森空岛", "成功"),
+        ("米游社", "成功"),
+    }
+
+
+def test_fallback_keeps_unresolved_failure_across_platforms(
+    monkeypatch: Any,
+) -> None:
+    """另一平台成功时，未解决的失败仍阻止账号被标成完成并留在报告里。"""
+
+    previous = [
+        {
+            "account_uid": "uid-1",
+            "platform": "森空岛",
+            "status": "成功",
+            "reason": "",
+        },
+        {
+            "account_uid": "uid-1",
+            "platform": "米游社",
+            "status": "失败",
+            "reason": "网络错误",
+        },
+    ]
+    account = _FakeAccount(
+        "uid-1",
+        tokens={"SklandToken": "sk", "MiyousheToken": "mi"},
+        last_attempt_on=TODAY,
+    )
+    community = _FakeCommunity([account])
+    _install(
+        monkeypatch,
+        [
+            _FakeProvider("SklandToken", "森空岛"),
+            _FakeProvider("MiyousheToken", "米游社"),
+        ],
+        {
+            "SklandToken": _FakeRun(platforms=("森空岛",)),
+            "MiyousheToken": _FakeRun(
+                results=[
+                    {
+                        "account_uid": "uid-1",
+                        "platform": "米游社",
+                        "status": "失败",
+                        "reason": "仍然失败",
+                    }
+                ],
+                platforms=("米游社",),
+            ),
+        },
+    )
+
+    results = asyncio.run(
+        SignFacade(community).run(
+            retry_failed=True,
+            retry_accounts={"uid-1"},
+            skip_platforms={"uid-1": {"森空岛"}},
+            previous_results=previous,
+        )
+    )
+
+    assert community.marked == []
+    assert community.attempted == ["uid-1"]
+    assert {(item["platform"], item["status"]) for item in results} == {
+        ("森空岛", "成功"),
+        ("米游社", "失败"),
+    }
+
+
 def test_auto_success_marks_completion_without_attempt(monkeypatch: Any) -> None:
     """全部平台完成后记签到日期，不再额外写尝试标记。"""
 

@@ -90,8 +90,11 @@ def _display_time(value: str) -> str:
 
 
 def _is_retryable_failure(item: dict[str, object]) -> bool:
-    """这条结果是否属于可自动重试的失败；待验证与跳过不算。"""
+    """这条结果是否属于可自动重试的失败；待验证、跳过与可选阶段不算。"""
 
+    if bool(item.get("_optional")):
+        # 米游币等可选阶段失败不阻塞必做签到，也不应单独触发兜底重跑。
+        return False
     status = str(item.get("status") or "").strip()
     return status not in {"成功", "已签到", "跳过", "待验证"}
 
@@ -225,19 +228,23 @@ class Plugin(ToolPlugin):
             return []
         return [item for item in results if isinstance(item, dict)]
 
-    def _fallback_plan(self) -> tuple[bool, dict[str, set[str]]]:
-        """计算兜底是否需要补跑，以及每个账号要跳过哪些待验证平台。
+    def _fallback_plan(
+        self,
+    ) -> tuple[bool, set[str], dict[str, set[str]]]:
+        """计算兜底是否需要补跑、补跑哪些账号、跳过哪些平台。
 
         成功以 `last_signed_on` 为准；今天尝试过但失败的账号，只有在最近一轮
-        存在可重试失败时才补跑。仅「待验证」（需人工处理）或「跳过」（没有可签
-        角色）的账号不自动重试；失败的账号里若同时有平台待验证，只跳过那些
-        待验证平台，其余失败平台照常重试。
+        存在可重试的必做失败时才补跑。仅「待验证」（需人工处理）、「跳过」（没有
+        可签角色）或只有可选阶段失败的账号不自动重试，也不会因为其它账号失败被
+        捎带重跑。需要补跑的账号里，已经完成的平台或仅剩人工处理项的平台会跳过，
+        存在可重试失败的平台照常重试（同一平台的可选待验证项由既有熔断机制避免
+        重复请求）。
         """
 
         facade = getattr(self, "_facade", None)
         if facade is None:
             # 测试或预览环境没有账号门面时按「需要补跑」处理，宁可多跑一轮。
-            return True, {}
+            return True, set(), {}
         today = local_today()
         unsigned = [
             item
@@ -246,9 +253,10 @@ class Plugin(ToolPlugin):
             and getattr(item, "last_signed_on", "") != today
         ]
         if not unsigned:
-            return False, {}
+            return False, set(), {}
         results = self._today_report_results()
         need = False
+        retry_accounts: set[str] = set()
         skip: dict[str, set[str]] = {}
         for item in unsigned:
             uid = str(getattr(item, "uid", ""))
@@ -260,17 +268,27 @@ class Plugin(ToolPlugin):
             if not mine:
                 # 今天还没尝试过（或没有报告）：兜底照常补跑。
                 need = True
+                retry_accounts.add(uid)
                 continue
-            pending = {
+            retry_platforms = {
                 str(result.get("platform") or "")
                 for result in mine
-                if str(result.get("status") or "").strip() == "待验证"
+                if _is_retryable_failure(result)
             }
-            if any(_is_retryable_failure(result) for result in mine):
-                need = True
-                if pending:
-                    skip[uid] = pending
-        return need, skip
+            retry_platforms.discard("")
+            if not retry_platforms:
+                continue
+            need = True
+            retry_accounts.add(uid)
+            report_platforms = {
+                str(result.get("platform") or "")
+                for result in mine
+                if str(result.get("platform") or "")
+            }
+            skipped = report_platforms - retry_platforms
+            if skipped:
+                skip[uid] = skipped
+        return need, retry_accounts, skip
 
     def has_unsigned_today(self) -> bool:
         """当天是否还有需要兜底补跑的启用账号。"""
@@ -294,13 +312,20 @@ class Plugin(ToolPlugin):
 
         from auto_mas_core.host.core import ChangeGate
 
+        retry_accounts: set[str] | None = None
         skip_platforms: dict[str, set[str]] | None = None
+        previous_results: list[dict[str, object]] | None = None
         if retry_failed and not force:
-            _, skip_platforms = self._fallback_plan()
+            _, retry_accounts, skip_platforms = self._fallback_plan()
+            previous_results = self._today_report_results()
         sign_kwargs: dict[str, object] = {}
-        if retry_failed or skip_platforms:
-            sign_kwargs["retry_failed"] = retry_failed
-            sign_kwargs["skip_platforms"] = skip_platforms
+        if retry_failed:
+            sign_kwargs = {
+                "retry_failed": retry_failed,
+                "retry_accounts": retry_accounts,
+                "skip_platforms": skip_platforms,
+                "previous_results": previous_results,
+            }
         # 旧宿主 SDK 还没有插件工作准入时保持原行为，避免配套升级顺序让签到
         # 整体不可用；配套宿主提供后，只登记这一轮实际签到（含排队等锁），
         # 不把常驻调度循环算作工作，宿主排空时据此等待这一轮结束。

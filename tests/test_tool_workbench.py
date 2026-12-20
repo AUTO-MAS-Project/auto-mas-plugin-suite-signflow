@@ -639,13 +639,26 @@ def test_fallback_plan_only_retries_retryable_failures() -> None:
     pending_only = _report_plugin(
         [{"account_uid": "uid", "platform": "森空岛", "status": "待验证"}]
     )
-    assert pending_only._fallback_plan() == (False, {})
+    assert pending_only._fallback_plan() == (False, set(), {})
     assert pending_only.has_unsigned_today() is False
 
     skipped_only = _report_plugin(
         [{"account_uid": "uid", "platform": "森空岛", "status": "跳过"}]
     )
-    assert skipped_only._fallback_plan() == (False, {})
+    assert skipped_only._fallback_plan() == (False, set(), {})
+
+    optional_only = _report_plugin(
+        [
+            {
+                "account_uid": "uid",
+                "platform": "米游社",
+                "status": "失败",
+                "_optional": True,
+            }
+        ]
+    )
+    # 米游币等可选阶段失败不应单独触发兜底。
+    assert optional_only._fallback_plan() == (False, set(), {})
 
     mixed = _report_plugin(
         [
@@ -653,15 +666,34 @@ def test_fallback_plan_only_retries_retryable_failures() -> None:
             {"account_uid": "uid", "platform": "米游社", "status": "失败"},
         ]
     )
-    assert mixed._fallback_plan() == (True, {"uid": {"森空岛"}})
+    assert mixed._fallback_plan() == (True, {"uid"}, {"uid": {"森空岛"}})
     assert mixed.has_unsigned_today() is True
+
+    # 必做失败与可选待验证在同一平台：不能把该平台整块跳过，只重试失败平台。
+    same_platform = _report_plugin(
+        [
+            {"account_uid": "uid", "platform": "米游社", "status": "失败"},
+            {
+                "account_uid": "uid",
+                "platform": "米游社",
+                "status": "待验证",
+                "_optional": True,
+            },
+            {"account_uid": "uid", "platform": "森空岛", "status": "成功"},
+        ]
+    )
+    assert same_platform._fallback_plan() == (
+        True,
+        {"uid"},
+        {"uid": {"森空岛"}},
+    )
 
     stale = _report_plugin(
         [{"account_uid": "uid", "platform": "森空岛", "status": "失败"}],
         finished="2000-01-01T08:00:00",
     )
     # 过期报告不能证明今天尝试过；未签到账号仍需兜底。
-    assert stale._fallback_plan() == (True, {})
+    assert stale._fallback_plan() == (True, {"uid"}, {})
 
 
 def test_run_sign_in_fallback_passes_skip_platforms() -> None:
@@ -685,14 +717,18 @@ def test_run_sign_in_fallback_passes_skip_platforms() -> None:
             *,
             wait: bool = False,
             retry_failed: bool = False,
+            retry_accounts: set[str] | None = None,
             skip_platforms: dict[str, set[str]] | None = None,
+            previous_results: list[dict[str, object]] | None = None,
         ):
             captured.append(
                 {
                     "force": force,
                     "wait": wait,
                     "retry_failed": retry_failed,
+                    "retry_accounts": retry_accounts,
                     "skip_platforms": skip_platforms,
+                    "previous_results": previous_results,
                 }
             )
             return []
@@ -710,7 +746,12 @@ def test_run_sign_in_fallback_passes_skip_platforms() -> None:
             "force": False,
             "wait": True,
             "retry_failed": True,
+            "retry_accounts": {"uid"},
             "skip_platforms": {"uid": {"森空岛"}},
+            "previous_results": [
+                {"account_uid": "uid", "platform": "森空岛", "status": "待验证"},
+                {"account_uid": "uid", "platform": "米游社", "status": "失败"},
+            ],
         }
     ]
 
@@ -721,7 +762,9 @@ def test_run_sign_in_fallback_passes_skip_platforms() -> None:
             "force": False,
             "wait": True,
             "retry_failed": False,
+            "retry_accounts": None,
             "skip_platforms": None,
+            "previous_results": None,
         }
     ]
 

@@ -174,7 +174,9 @@ class SignFacade:
         *,
         wait: bool = False,
         retry_failed: bool = False,
+        retry_accounts: set[str] | None = None,
         skip_platforms: dict[str, set[str]] | None = None,
+        previous_results: list[dict[str, object]] | None = None,
     ) -> list[dict[str, object]]:
         """执行所有已配置平台的签到。
 
@@ -184,8 +186,10 @@ class SignFacade:
         恰好在定时点前手动签到一次，就会把当天自动签到直接推到明天。
 
         `retry_failed=True` 只由兜底补跑使用：忽略「今天已尝试」标记，但仍跳过
-        今日已完成账号；`skip_platforms` 按账号列出上次待人工验证的平台，补跑时
-        不再重复请求，只重试可自动恢复的失败项。
+        今日已完成账号；`retry_accounts` 限定本次真正需要补跑的账号，避免一个账号
+        失败捎带重跑其它无需重试的账号；`skip_platforms` 按账号列出本期已完成或
+        仅剩人工处理项的平台，补跑时不再请求；`previous_results` 是本日较早一轮
+        结果，用于按天合并完成判定并保留未解决项。
         """
 
         if wait:
@@ -193,7 +197,9 @@ class SignFacade:
                 return await self._run(
                     force,
                     retry_failed=retry_failed,
+                    retry_accounts=retry_accounts,
                     skip_platforms=skip_platforms,
+                    previous_results=previous_results,
                 )
 
         if self._running.locked():
@@ -202,7 +208,9 @@ class SignFacade:
             return await self._run(
                 force,
                 retry_failed=retry_failed,
+                retry_accounts=retry_accounts,
                 skip_platforms=skip_platforms,
+                previous_results=previous_results,
             )
 
     async def _run(
@@ -210,7 +218,9 @@ class SignFacade:
         force: bool = False,
         *,
         retry_failed: bool = False,
+        retry_accounts: set[str] | None = None,
         skip_platforms: dict[str, set[str]] | None = None,
+        previous_results: list[dict[str, object]] | None = None,
     ) -> list[dict[str, object]]:
         """执行所有已配置平台的签到。
 
@@ -220,6 +230,12 @@ class SignFacade:
         """
 
         results: list[dict[str, object]] = []
+        previous = (
+            [item for item in previous_results if isinstance(item, dict)]
+            if retry_failed and previous_results
+            else []
+        )
+        processed_uids: set[str] = set()
         today = datetime.now(tz=UTC8).strftime("%Y-%m-%d")
         community = self._facade()
         providers = get_community_sign_providers()
@@ -247,6 +263,17 @@ class SignFacade:
             ):
                 logger.debug(f"[{account_name}] 今日已尝试过自动签到，跳过")
                 continue
+            # 兜底只补真正存在可重试失败的账号；没有可签角色（跳过）或只剩
+            # 人工处理项的账号不应因为别的账号失败而被捎带重跑。
+            if (
+                not force
+                and retry_failed
+                and retry_accounts is not None
+                and account_uid not in retry_accounts
+            ):
+                logger.debug(f"[{account_name}] 不在本次兜底补跑范围，跳过")
+                continue
+            processed_uids.add(account_uid)
             skipped_platforms = set((skip_platforms or {}).get(account_uid, ()))
 
             tokens = {
@@ -273,7 +300,7 @@ class SignFacade:
             for provider in providers:
                 if provider.log_name in skipped_platforms:
                     logger.debug(
-                        f"[{account_name}] 上次待人工验证，兜底跳过：{provider.log_name}"
+                        f"[{account_name}] 本期已处理或仅待人工验证，兜底跳过：{provider.log_name}"
                     )
                     continue
                 if not is_credential_configured(
@@ -292,6 +319,7 @@ class SignFacade:
             if not configured:
                 continue
 
+            account_result_start = len(results)
             credential_update_lock = asyncio.Lock()
             credential_update_failures: dict[str, str] = {}
             credential_update_platforms: dict[str, tuple[str, ...]] = {}
@@ -437,12 +465,46 @@ class SignFacade:
                     for platform in platforms
                 )
 
+            current_account_results = results[account_result_start:]
+            current_platforms = {
+                str(item.get("platform") or "")
+                for item in current_account_results
+                if item.get("platform")
+            }
+            current_platforms.update(enabled_platforms)
+            # 兜底按本日结果合并判断：本轮未重跑的平台沿用当天较早一轮结果，
+            # 避免「跳过一个平台后，其它平台成功就把整账号记成完成」。
+            if previous:
+                previous_account_results = [
+                    item
+                    for item in previous
+                    if str(item.get("account_uid") or "") == account_uid
+                ]
+                carried = [
+                    item
+                    for item in previous_account_results
+                    if str(item.get("platform") or "") not in current_platforms
+                ]
+                account_results_for_check = carried + current_account_results
+                check_platforms = list(
+                    dict.fromkeys(
+                        [*enabled_platforms]
+                        + [
+                            str(item.get("platform") or "")
+                            for item in account_results_for_check
+                            if item.get("platform")
+                        ]
+                    )
+                )
+            else:
+                account_results_for_check = current_account_results
+                check_platforms = enabled_platforms
             # 只有所有启用平台都真正完成才写「完成日期」；失败/待验证只写
             # 「今天已尝试」，让普通自动轮不重复请求、晚间兜底仍能补可重试的失败。
             all_platforms_signed = all_enabled_platforms_signed(
-                results,
+                account_results_for_check,
                 account_uid=account_uid,
-                enabled_platforms=enabled_platforms,
+                enabled_platforms=check_platforms,
             )
             if all_platforms_signed:
                 try:
@@ -460,6 +522,24 @@ class SignFacade:
                         logger.warning(
                             f"[{account_name}] 保存签到尝试日期失败: {error}"
                         )
+
+        if previous:
+            # 报告与通知按「当天合并结果」落盘：本轮重跑的平台用新结果替换，
+            # 未重跑的账号/平台沿用较早结果，保留尚未解决的失败与待验证项。
+            current_by_uid: dict[str, set[str]] = {}
+            for item in results:
+                uid = str(item.get("account_uid") or "")
+                platform = str(item.get("platform") or "")
+                if uid and platform:
+                    current_by_uid.setdefault(uid, set()).add(platform)
+            carried = [
+                item
+                for item in previous
+                if str(item.get("account_uid") or "") not in processed_uids
+                or str(item.get("platform") or "")
+                not in current_by_uid.get(str(item.get("account_uid") or ""), set())
+            ]
+            results = carried + results
 
         if not results:
             logger.info("没有配置任何社区平台")
