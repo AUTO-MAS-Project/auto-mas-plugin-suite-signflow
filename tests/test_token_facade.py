@@ -50,6 +50,12 @@ class _Account:
 
 
 class _Community:
+    @property
+    def capabilities(self):
+        from signflow.capabilities import platform_capabilities
+
+        return platform_capabilities()
+
     """核心插件账号门面的替身：只实现 Token 用到的五个方法。"""
 
     def __init__(self, accounts: list[_Account], platforms=_PLATFORMS) -> None:

@@ -38,7 +38,7 @@ from auto_mas_core import Plugin, PluginError, plugin_route
 from auto_mas_core.execution_session import authenticated_local_tool
 from auto_mas_core.utils import get_logger
 from fastapi import HTTPException, Request
-from pydantic import BaseModel, Field, ValidationError
+from pydantic import BaseModel, Field, SecretStr, ValidationError
 
 from .clock import local_today
 
@@ -469,7 +469,7 @@ class TokenPasswordLoginIn(BaseModel):
 
     accountUid: str = Field(min_length=1, max_length=64)
     phone: str = Field(min_length=1, max_length=128)
-    password: str = Field(min_length=1, max_length=256)
+    password: SecretStr = Field(min_length=1, max_length=256)
 
 
 class TokenCredentialOut(OutBase):
@@ -739,6 +739,10 @@ def _empty_sign_message(plugin: Any, force: bool) -> str:
     if not force and all(a.last_signed_on == today for a in configured):
         return "今日已全部签到，如需重试请使用强制签到"
     return "本轮没有产生签到结果，请检查游戏开关、凭据和最近签到记录"
+
+
+class SignInBusy(ValueError):
+    """已有一轮签到占用执行锁。"""
 
 
 class SignFlowRoutes:
@@ -1314,12 +1318,16 @@ class SignFlowRoutes:
         if service is None:
             return TokenCredentialOut(code=400, status="error", message=reason)
         try:
-            result = await service(payload.accountUid, payload.phone, payload.password)
+            result = await service(
+                payload.accountUid, payload.phone, payload.password.get_secret_value()
+            )
         except ValueError as error:
             return TokenCredentialOut(
                 code=int(getattr(error, "status", 400)),
                 status="error",
-                message=str(error),
+                message="凭据已变更，请重新登录"
+                if getattr(error, "status", 400) == 409
+                else "登录失败，请检查账号或密码",
             )
         except Exception as error:
             logger.warning("塔吉多账密获取 Token 失败: %s", type(error).__name__)
@@ -1423,6 +1431,8 @@ class SignFlowRoutes:
                 return SignRunOut(
                     message=_empty_sign_message(self, payload.force), results=[]
                 )
+        except SignInBusy as error:
+            return SignRunOut(code=409, status="error", message=str(error))
         except ValueError as error:
             return SignRunOut(code=400, status="error", message=str(error))
         except Exception:

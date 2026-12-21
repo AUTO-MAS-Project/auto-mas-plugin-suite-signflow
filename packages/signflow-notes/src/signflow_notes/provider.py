@@ -46,12 +46,13 @@ import time
 import uuid
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass, field, replace
-from typing import TYPE_CHECKING
+from typing import Protocol
 from urllib.parse import urlparse
 
 import httpx
 from auto_mas_core.utils import get_logger
 
+from .community import capabilities as _capabilities
 from .http import create_community_client
 from .roles import (
     CommunityActivityCapability,
@@ -67,12 +68,16 @@ from .transport import (
 
 logger = get_logger("社区活动")
 
-if TYPE_CHECKING:
-    from signflow.protocols import (
-        miyoushe as _miyoushe_type,
-    )
 
-    MiyousheSessionCapabilities = _miyoushe_type.MiyousheSessionCapabilities
+class MiyousheSessionCapabilities(Protocol):
+    """便笺只依赖核心服务返回的两项只读状态。"""
+
+    @property
+    def activity_ready(self) -> bool: ...
+
+    @property
+    def activity_reason(self) -> str: ...
+
 
 __all__ = [
     "CommunityActivityProvider",
@@ -191,7 +196,7 @@ def _miyoushe_ds(
 ) -> str:
     timestamp = str(int(time.time()))
     if data:
-        from signflow import protocols as _providers
+        _providers = _capabilities()
 
         SALT_DATA = _providers.miyoushe.SALT_DATA
 
@@ -218,7 +223,7 @@ def _miyoushe_ds(
 
 
 def _device_ds(body: str, *, game: str = "") -> str:
-    from signflow import protocols as _providers
+    _providers = _capabilities()
 
     SALT_DATA = _providers.miyoushe.SALT_DATA
 
@@ -462,7 +467,7 @@ class CommunityActivityProvider:
         account_uid: str,
         account_name: str,
     ) -> CommunityActivityRoleDiscovery:
-        from signflow import protocols as _providers
+        _providers = _capabilities()
 
         SKLAND_BINDING_URL = _providers.skland.SKLAND_BINDING_URL
 
@@ -518,7 +523,7 @@ class CommunityActivityProvider:
         account_uid: str,
         account_name: str,
     ) -> CommunityActivityRoleDiscovery:
-        from signflow import protocols as _providers
+        _providers = _capabilities()
 
         BASE_HEADERS = _providers.miyoushe.BASE_HEADERS
         ROLES_URL = _providers.miyoushe.ROLES_URL
@@ -638,7 +643,7 @@ class CommunityActivityProvider:
         target: CommunityActivityTarget | None,
         client: httpx.AsyncClient,
     ) -> tuple[dict[str, str], str]:
-        from signflow import protocols as _providers
+        _providers = _capabilities()
 
         _skland = _providers.skland
         SklandAuthenticationError = _skland.SklandAuthenticationError
@@ -707,7 +712,7 @@ class CommunityActivityProvider:
         credential: Mapping[str, str],
         device_id: str,
     ) -> dict[str, str]:
-        from signflow import protocols as _providers
+        _providers = _capabilities()
 
         build_skland_signed_headers = _providers.skland.build_skland_signed_headers
 
@@ -796,7 +801,7 @@ class CommunityActivityProvider:
         *,
         require_activity: bool = True,
     ) -> tuple[dict[str, str], str, str]:
-        from signflow import protocols as _providers
+        _providers = _capabilities()
 
         prepare_miyoushe_session = _providers.miyoushe.prepare_miyoushe_session
         validate_miyoushe_cookie = _providers.miyoushe.validate_miyoushe_cookie

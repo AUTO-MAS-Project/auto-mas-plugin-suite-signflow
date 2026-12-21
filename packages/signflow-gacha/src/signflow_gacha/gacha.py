@@ -41,6 +41,7 @@ from collections.abc import Callable, Coroutine
 from typing import Any
 
 from . import arknights
+from .community import capabilities as _capabilities
 from .models import GachaRecord
 from .store import GachaStore
 
@@ -207,7 +208,8 @@ class GachaFacade:
         """在核心插件的社区客户端上跑一次协议；客户端负责代理与 DNS 回退。"""
 
         from auto_mas_core import Plugin
-        from signflow.http import create_community_client
+
+        create_community_client = _capabilities().create_community_client
 
         proxy = Plugin.services.require("signflow.community")().proxy()
         # 客户端由核心插件提供，代理、DNS 回退与 trust_env 都在里面配好了；

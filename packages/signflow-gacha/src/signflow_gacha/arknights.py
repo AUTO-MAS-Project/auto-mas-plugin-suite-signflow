@@ -45,6 +45,7 @@ from datetime import datetime
 import httpx
 from auto_mas_core.host.utils import UTC8
 
+from .community import capabilities as _capabilities
 from .models import GachaRecord
 
 __all__ = ["fetch_arknights", "hg_record"]
@@ -151,7 +152,7 @@ async def _role_tokens(
 ) -> tuple[str, str]:
     """用账号组里的森空岛凭据换到 (account_token, role_token)。"""
 
-    from signflow.protocols import skland
+    skland = _capabilities().skland
 
     token = skland.parse_skland_credential(credential).get("oauthToken", "")
     if not token or not uid.strip():

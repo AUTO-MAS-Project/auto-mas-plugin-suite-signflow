@@ -28,7 +28,7 @@ jobs:
       fail-fast: false
       matrix:
         host: ${{ fromJSON(needs.build-wheel.outputs.hosts) }}
-    uses: AUTO-MAS-Project/AUTO-MAS/.github/workflows/plugin-compliance-wheel-reusable.yml@eab657f2b237258c9d7c833af6767e3ae336d81b # 主仓 #2646，仅固定检查工作流
+    uses: ./.github/workflows/suite-compliance.yml
     with:
       wheel_artifact_name: python-distributions
       expected_wheels: 4

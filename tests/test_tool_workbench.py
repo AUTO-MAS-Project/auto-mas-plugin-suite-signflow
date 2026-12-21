@@ -39,12 +39,12 @@ from signflow.tool import SignFlowTool, SnapshotFields, local_today
 TODAY = local_today()
 
 SIGN_FIELDS = {
-    "Enabled",
-    "Time",
-    "FallbackEnabled",
-    "FallbackTime",
-    "Notify",
-    "RunOnStartup",
+    "enabled",
+    "time",
+    "fallback_enabled",
+    "fallback_time",
+    "notify",
+    "run_on_startup",
 }
 
 
@@ -52,15 +52,15 @@ def _tool(sign: SignFields | None = None, **snapshot: object) -> SignFlowTool:
     """按当天日期构造工具配置；签到计划默认全部默认值。"""
 
     values: dict[str, object] = {
-        "Date": TODAY,
-        "Accounts": 2,
-        "EnabledAccounts": 2,
-        "SignedToday": 0,
+        "date": TODAY,
+        "accounts": 2,
+        "enabled_accounts": 2,
+        "signed_today": 0,
     }
     values.update(snapshot)
     return SignFlowTool(
-        Sign=sign or SignFields(),
-        Snapshot=SnapshotFields(**values),
+        sign=sign or SignFields(),
+        snapshot=SnapshotFields(**values),
     )
 
 
@@ -71,7 +71,7 @@ def _tag_text(tool: SignFlowTool) -> tuple[str, str]:
 
 
 class _FakeConfig(SignFlowConfig):
-    """记录 update 调用的配置替身；只接收并保存 Sign 组。"""
+    """记录 update 调用的配置替身；只接收并保存 sign 组。"""
 
     updates: ClassVar[list[tuple[SignFlowConfig, bool]]] = []
 
@@ -113,28 +113,28 @@ def test_plugin_declares_tool_entry() -> None:
     assert Plugin.tool_type_key == "signflow"
     assert Plugin.decl.tool_class is SignFlowTool
     # 签到计划是工具配置的可见分组，工作台与回退声明式表单共用同一份数据。
-    assert "Sign" in SignFlowTool.model_fields
+    assert "sign" in SignFlowTool.model_fields
 
 
 def test_tag_before_any_account() -> None:
     """没有社区账号时不误报今日待签到。"""
 
-    assert _tag_text(_tool(Accounts=0, EnabledAccounts=0)) == ("未配置账号", "default")
-    assert _tag_text(_tool(Accounts=2, EnabledAccounts=0)) == ("账号已停用", "gray")
+    assert _tag_text(_tool(accounts=0, enabled_accounts=0)) == ("未配置账号", "default")
+    assert _tag_text(_tool(accounts=2, enabled_accounts=0)) == ("账号已停用", "gray")
 
 
 def test_tag_today_progress() -> None:
     """今日进度按启用账号数展示，全部完成才转绿。"""
 
-    assert _tag_text(_tool(SignedToday=0)) == ("今日待签到", "blue")
-    assert _tag_text(_tool(SignedToday=1)) == ("已签到 1/2", "blue")
-    assert _tag_text(_tool(SignedToday=2)) == ("已签到 2/2", "green")
+    assert _tag_text(_tool(signed_today=0)) == ("今日待签到", "blue")
+    assert _tag_text(_tool(signed_today=1)) == ("已签到 1/2", "blue")
+    assert _tag_text(_tool(signed_today=2)) == ("已签到 2/2", "green")
 
 
 def test_tag_ignores_stale_snapshot_progress() -> None:
     """快照日期不是今天时，旧签到数不能算作今天的进度。"""
 
-    assert _tag_text(_tool(Date="2000-01-01", SignedToday=2)) == (
+    assert _tag_text(_tool(date="2000-01-01", signed_today=2)) == (
         "今日待签到",
         "blue",
     )
@@ -143,7 +143,7 @@ def test_tag_ignores_stale_snapshot_progress() -> None:
 def test_tag_today_failure_beats_signed_state() -> None:
     """手动重签失败时，即使账号早上已签到也要提示异常。"""
 
-    assert _tag_text(_tool(SignedToday=2, LastDate=TODAY, LastFailed=1)) == (
+    assert _tag_text(_tool(signed_today=2, last_date=TODAY, last_failed=1)) == (
         "签到异常 1",
         "red",
     )
@@ -152,12 +152,12 @@ def test_tag_today_failure_beats_signed_state() -> None:
 def test_tag_pending_verification_is_orange() -> None:
     """待验证单列橙色；既有失败又有待验证时以失败优先。"""
 
-    assert _tag_text(_tool(LastDate=TODAY, LastPending=1)) == ("待验证 1", "orange")
-    assert _tag_text(_tool(LastDate=TODAY, LastFailed=1, LastPending=1)) == (
+    assert _tag_text(_tool(last_date=TODAY, last_pending=1)) == ("待验证 1", "orange")
+    assert _tag_text(_tool(last_date=TODAY, last_failed=1, last_pending=1)) == (
         "签到异常 1",
         "red",
     )
-    assert _tag_text(_tool(SignedToday=2, LastDate=TODAY, LastPending=1)) == (
+    assert _tag_text(_tool(signed_today=2, last_date=TODAY, last_pending=1)) == (
         "待验证 1",
         "orange",
     )
@@ -166,7 +166,7 @@ def test_tag_pending_verification_is_orange() -> None:
 def test_tag_ignores_yesterday_failure() -> None:
     """昨天失败的记录不能挂到今天的状态上。"""
 
-    assert _tag_text(_tool(LastDate="2000-01-01", LastFailed=2)) == (
+    assert _tag_text(_tool(last_date="2000-01-01", last_failed=2)) == (
         "今日待签到",
         "blue",
     )
@@ -175,27 +175,27 @@ def test_tag_ignores_yesterday_failure() -> None:
 def test_tag_auto_sign_disabled() -> None:
     """关闭自动签到时给出中性提示；当天已签完仍显示进度。"""
 
-    off = SignFields(Enabled=False)
+    off = SignFields(enabled=False)
     assert _tag_text(_tool(sign=off)) == ("自动签到已关闭", "default")
-    assert _tag_text(_tool(sign=off, SignedToday=2)) == ("已签到 2/2", "green")
+    assert _tag_text(_tool(sign=off, signed_today=2)) == ("已签到 2/2", "green")
 
 
 def test_status_fields_are_readable_snapshot_only() -> None:
     """回退声明式表单展示的三句话都只取自快照与签到计划，不触发任务。"""
 
-    empty = _tool(Accounts=0, EnabledAccounts=0, sign=SignFields(Enabled=False))
+    empty = _tool(accounts=0, enabled_accounts=0, sign=SignFields(enabled=False))
     assert empty.compute_status_summary() == "尚未添加社区账号。"
     assert empty.compute_status_schedule() == "自动签到已关闭。"
     assert empty.compute_status_last_run() == "尚未执行签到。"
 
     running = _tool(
-        Accounts=2,
-        EnabledAccounts=2,
-        SignedToday=1,
-        sign=SignFields(Time="08:30"),
-        LastRun="2026-12-19 08:30",
-        LastSuccessful=1,
-        LastFailed=1,
+        accounts=2,
+        enabled_accounts=2,
+        signed_today=1,
+        sign=SignFields(time="08:30"),
+        last_run="2026-12-19 08:30",
+        last_successful=1,
+        last_failed=1,
     )
     assert running.compute_status_summary() == "今日已签到 1/2 个启用账号。"
     assert running.compute_status_schedule() == (
@@ -203,9 +203,9 @@ def test_status_fields_are_readable_snapshot_only() -> None:
     )
     assert running.compute_status_last_run() == "2026-12-19 08:30：成功 1，失败 1"
     no_fallback = _tool(
-        Accounts=2,
-        EnabledAccounts=2,
-        sign=SignFields(Time="08:30", FallbackEnabled=False),
+        accounts=2,
+        enabled_accounts=2,
+        sign=SignFields(time="08:30", fallback_enabled=False),
     )
     assert no_fallback.compute_status_schedule() == "自动签到已启用，每天 08:30 执行。"
 
@@ -213,21 +213,21 @@ def test_status_fields_are_readable_snapshot_only() -> None:
 def test_status_summary_reports_current_round_anomalies() -> None:
     """失败/待验证不能只藏在 TAG 里，回退表单的状态句也要说清楚。"""
 
-    failed = _tool(SignedToday=1, LastDate=TODAY, LastFailed=2)
+    failed = _tool(signed_today=1, last_date=TODAY, last_failed=2)
     assert failed.compute_status_summary() == (
         "今日已签到 1/2 个启用账号。今日有 2 项失败。"
     )
-    pending = _tool(SignedToday=1, LastDate=TODAY, LastPending=1)
+    pending = _tool(signed_today=1, last_date=TODAY, last_pending=1)
     assert pending.compute_status_summary() == (
         "今日已签到 1/2 个启用账号。今日有 1 项待验证。"
     )
     # 失败与待验证同时存在时都要说明，不能只报失败。
-    both = _tool(SignedToday=1, LastDate=TODAY, LastFailed=1, LastPending=1)
+    both = _tool(signed_today=1, last_date=TODAY, last_failed=1, last_pending=1)
     assert both.compute_status_summary() == (
         "今日已签到 1/2 个启用账号。今日有 1 项失败，1 项待验证。"
     )
     # 昨天的异常不能污染今天的摘要。
-    stale = _tool(SignedToday=1, LastDate="2000-01-01", LastFailed=2, LastPending=1)
+    stale = _tool(signed_today=1, last_date="2000-01-01", last_failed=2, last_pending=1)
     assert stale.compute_status_summary() == "今日已签到 1/2 个启用账号。"
 
 
@@ -261,22 +261,22 @@ def test_sign_settings_seed_entry_from_plugin_mirror(
 
     _FakeConfig.updates = []
     mirror = SignFields(
-        Enabled=False,
-        Time="09:30",
-        FallbackEnabled=False,
-        FallbackTime="21:30",
+        enabled=False,
+        time="09:30",
+        fallback_enabled=False,
+        fallback_time="21:30",
     )
-    plugin = _make_plugin(_FakeConfig(Sign=mirror))
+    plugin = _make_plugin(_FakeConfig(sign=mirror))
     entry = _Entry()
     plugin._extension_runtime = SimpleNamespace(instances=lambda: (entry,))
     _patch_transaction(monkeypatch)
 
     assert asyncio.run(plugin._sync_sign_settings()) is True
     assert plugin._sign_entry_seeded is True
-    assert entry.Sign.Enabled is False
-    assert entry.Sign.Time == "09:30"
-    assert entry.Sign.FallbackEnabled is False
-    assert entry.Sign.FallbackTime == "21:30"
+    assert entry.sign.enabled is False
+    assert entry.sign.time == "09:30"
+    assert entry.sign.fallback_enabled is False
+    assert entry.sign.fallback_time == "21:30"
     # 播种后的工具配置与镜像一致，不再重复写插件配置。
     assert _FakeConfig.updates == []
 
@@ -288,7 +288,7 @@ def test_sign_settings_write_entry_back_to_plugin_mirror(
 
     _FakeConfig.updates = []
     plugin = _make_plugin(_FakeConfig())
-    entry = _Entry(Sign=SignFields(Enabled=False, Time="09:30"))
+    entry = _Entry(sign=SignFields(enabled=False, time="09:30"))
     plugin._extension_runtime = SimpleNamespace(instances=lambda: (entry,))
     _patch_transaction(monkeypatch)
 
@@ -297,14 +297,14 @@ def test_sign_settings_write_entry_back_to_plugin_mirror(
     assert len(_FakeConfig.updates) == 1
     patch, check_visibility = _FakeConfig.updates[0]
     assert check_visibility is False
-    assert patch.model_fields_set == {"Sign"}
-    assert patch.Sign.model_fields_set == SIGN_FIELDS
-    assert plugin.config.Sign.Enabled is False
-    assert plugin.config.Sign.Time == "09:30"
+    assert patch.model_fields_set == {"sign"}
+    assert patch.sign.model_fields_set == SIGN_FIELDS
+    assert plugin.config.sign.enabled is False
+    assert plugin.config.sign.time == "09:30"
     # 未出现在修改里的开关保持原值，不随保存被重置。
-    assert plugin.config.Sign.FallbackEnabled is True
-    assert plugin.config.Sign.Notify is True
-    assert plugin.config.Sign.RunOnStartup is True
+    assert plugin.config.sign.fallback_enabled is True
+    assert plugin.config.sign.notify is True
+    assert plugin.config.sign.run_on_startup is True
 
     # 第二次同步时镜像已一致，不再重复写插件配置。
     assert asyncio.run(plugin._sync_sign_settings()) is True
@@ -317,7 +317,7 @@ def test_sign_settings_retry_when_entry_missing(
     """工具配置尚未创建时返回 False 让后台循环稍后重试。"""
 
     _FakeConfig.updates = []
-    plugin = _make_plugin(_FakeConfig(Sign=SignFields(Time="09:30")))
+    plugin = _make_plugin(_FakeConfig(sign=SignFields(time="09:30")))
     plugin._extension_runtime = SimpleNamespace(instances=lambda: ())
     _patch_transaction(monkeypatch)
 
@@ -332,7 +332,7 @@ def test_sign_settings_skip_locked_tool_entry(
     """工具配置被锁定时不播种也不写插件配置镜像。"""
 
     _FakeConfig.updates = []
-    plugin = _make_plugin(_FakeConfig(Sign=SignFields(Time="09:30")))
+    plugin = _make_plugin(_FakeConfig(sign=SignFields(time="09:30")))
     entry = _Entry()
     _Entry.writes = []
     monkeypatch.setattr(type(entry), "is_locked", property(lambda self: True))
@@ -341,7 +341,7 @@ def test_sign_settings_skip_locked_tool_entry(
 
     assert asyncio.run(plugin._sync_sign_settings()) is False
     assert plugin._sign_entry_seeded is False
-    assert entry.Sign.Time == "08:00"
+    assert entry.sign.time == "08:00"
     assert _FakeConfig.updates == []
 
 
@@ -357,7 +357,7 @@ def test_sign_settings_skip_locked_plugin_config(
 
     _FakeConfig.updates = []
     plugin = _make_plugin(_LockedConfig())
-    entry = _Entry(Sign=SignFields(Time="09:30"))
+    entry = _Entry(sign=SignFields(time="09:30"))
     plugin._extension_runtime = SimpleNamespace(instances=lambda: (entry,))
     _patch_transaction(monkeypatch)
 
@@ -367,17 +367,17 @@ def test_sign_settings_skip_locked_plugin_config(
 
 
 def test_sign_settings_prefers_seeded_tool_entry() -> None:
-    """播种前以插件配置镜像为准，播种后以工具配置 Sign 分组的值为准。"""
+    """播种前以插件配置镜像为准，播种后以工具配置 sign 分组的值为准。"""
 
-    plugin = _make_plugin(_FakeConfig(Sign=SignFields(Enabled=False, Time="07:30")))
+    plugin = _make_plugin(_FakeConfig(sign=SignFields(enabled=False, time="07:30")))
     entry = _Entry(
-        Sign=SignFields(
-            Enabled=True,
-            Time="09:30",
-            FallbackEnabled=True,
-            FallbackTime="21:45",
-            Notify=False,
-            RunOnStartup=False,
+        sign=SignFields(
+            enabled=True,
+            time="09:30",
+            fallback_enabled=True,
+            fallback_time="21:45",
+            notify=False,
+            run_on_startup=False,
         )
     )
     plugin._extension_runtime = SimpleNamespace(instances=lambda: (entry,))
@@ -401,10 +401,10 @@ def test_sign_settings_disables_invalid_fallback() -> None:
 
     plugin = _make_plugin(
         _FakeConfig(
-            Sign=SignFields(
-                Time="23:00",
-                FallbackEnabled=True,
-                FallbackTime="22:00",
+            sign=SignFields(
+                time="23:00",
+                fallback_enabled=True,
+                fallback_time="22:00",
             )
         )
     )
@@ -431,7 +431,7 @@ def test_sign_signal_wakes_scheduler_and_snapshot() -> None:
 def test_connect_sign_signal_registers_closure_and_disconnects(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """订阅用普通闭包并强引用；重复订阅/取消幂等，且只在运行期监听 Sign 组。"""
+    """订阅用普通闭包并强引用；重复订阅/取消幂等，且只在运行期监听 sign 组。"""
 
     calls: list[tuple[str, object, dict[str, object]]] = []
 
@@ -454,7 +454,7 @@ def test_connect_sign_signal_registers_closure_and_disconnects(
     plugin._connect_sign_signal()
     receiver = plugin._sign_signal_receiver
     assert callable(receiver)
-    assert calls == [("connect", receiver, {"phase": "runtime", "group": "Sign"})]
+    assert calls == [("connect", receiver, {"phase": "runtime", "group": "sign"})]
 
     plugin._connect_sign_signal()
     assert len(calls) == 1
@@ -467,7 +467,7 @@ def test_connect_sign_signal_registers_closure_and_disconnects(
     assert calls[-1] == (
         "disconnect",
         receiver,
-        {"phase": "runtime", "group": "Sign"},
+        {"phase": "runtime", "group": "sign"},
     )
     assert plugin._sign_signal_receiver is None
     plugin._disconnect_sign_signal()
@@ -576,17 +576,17 @@ def test_has_unsigned_today_assumes_pending_without_facade() -> None:
 def test_legacy_late_sign_time_disables_default_fallback() -> None:
     """旧配置只有晚于默认兜底的签到时间时，不展示一个永远不会执行的兜底。"""
 
-    legacy = SignFlowConfig.model_validate({"Sign": {"Time": "23:00"}})
-    assert legacy.Sign.FallbackEnabled is False
-    assert legacy.Sign.FallbackTime == "22:00"
+    legacy = SignFlowConfig.model_validate({"sign": {"time": "23:00"}})
+    assert legacy.sign.fallback_enabled is False
+    assert legacy.sign.fallback_time == "22:00"
 
     explicit = SignFlowConfig.model_validate(
-        {"Sign": {"Time": "23:00", "FallbackEnabled": True, "FallbackTime": "22:00"}}
+        {"sign": {"time": "23:00", "fallback_enabled": True, "fallback_time": "22:00"}}
     )
-    assert explicit.Sign.FallbackEnabled is True
+    assert explicit.sign.fallback_enabled is True
 
-    normal = SignFlowConfig.model_validate({"Sign": {"Time": "08:00"}})
-    assert normal.Sign.FallbackEnabled is True
+    normal = SignFlowConfig.model_validate({"sign": {"time": "08:00"}})
+    assert normal.sign.fallback_enabled is True
 
 
 def _report_plugin(results: list[dict[str, object]], finished: str = "") -> Plugin:
@@ -899,19 +899,19 @@ def test_snapshot_values_count_enabled_accounts(
     values = plugin._snapshot_values()
 
     assert values is not None
-    assert values["Date"] == TODAY
-    assert values["Accounts"] == 3
-    assert values["EnabledAccounts"] == 2
-    assert values["SignedToday"] == 1
-    assert values["LastRun"] == f"{TODAY} 09:30"
-    assert values["LastDate"] == TODAY
-    assert values["LastSuccessful"] == 1
-    assert values["LastAlready"] == 0
-    assert values["LastSkipped"] == 0
-    assert values["LastFailed"] == 1
-    assert values["LastPending"] == 1
-    # 签到计划已迁到工具配置的 Sign 分组，不再随快照固化设置与中文摘要。
-    assert "Time" not in values
+    assert values["date"] == TODAY
+    assert values["accounts"] == 3
+    assert values["enabled_accounts"] == 2
+    assert values["signed_today"] == 1
+    assert values["last_run"] == f"{TODAY} 09:30"
+    assert values["last_date"] == TODAY
+    assert values["last_successful"] == 1
+    assert values["last_already"] == 0
+    assert values["last_skipped"] == 0
+    assert values["last_failed"] == 1
+    assert values["last_pending"] == 1
+    # 签到计划已迁到工具配置的 sign 分组，不再随快照固化设置与中文摘要。
+    assert "time" not in values
     assert "AutoSign" not in values
     assert "LastStatus" not in values
 
@@ -1138,8 +1138,8 @@ def test_snapshot_reads_current_entry_inside_transaction(
     plugin._extension_runtime = SimpleNamespace(instances=lambda: (active[0],))
 
     assert asyncio.run(plugin._sync_tool_snapshot()) is True
-    assert old.Snapshot.Accounts == 0
-    assert new.Snapshot.Accounts == 3
+    assert old.snapshot.accounts == 0
+    assert new.snapshot.accounts == 3
     assert len(_Entry.writes) == 1
 
 
@@ -1173,7 +1173,7 @@ def test_snapshot_retries_when_entry_replaced_during_write(
 
     assert asyncio.run(plugin._sync_tool_snapshot()) is False
     assert len(_Entry.writes) == 1
-    assert second.Snapshot.Accounts == 0
+    assert second.snapshot.accounts == 0
 
 
 def test_facade_change_callback_is_not_fatal(tmp_path) -> None:
@@ -1201,9 +1201,9 @@ def test_facade_change_callback_is_not_fatal(tmp_path) -> None:
 
 
 def test_sign_group_is_hidden_from_plugin_settings() -> None:
-    """签到设置只留在工具页工作台，插件设置页不再重复展示 Sign 分组。"""
+    """签到设置只留在工具页工作台，插件设置页不再重复展示 sign 分组。"""
 
-    for name in ("Sign", "Cache", "Handoff"):
+    for name in ("sign", "cache", "handoff"):
         markers = SignFlowConfig.model_fields[name].metadata
         assert any(
             getattr(marker, "visibility", None) is UiVisibility.HIDE

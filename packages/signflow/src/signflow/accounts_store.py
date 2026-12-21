@@ -25,8 +25,7 @@
 JSON 文件，路径固定在宿主数据目录的 `signflow/accounts.json`。这样卸载或
 停用插件不会带走账号，宿主清掉 `GameSign` 配置节点也不会影响插件读取。
 
-文件按「读时容错、写时原子」处理：单条记录坏掉只跳过该条，整份文件坏掉先
-备份再以空档启动；写入先落临时文件再 `os.replace`，避免半截文件。
+若任一记录损坏，备份并拒绝覆盖原件。写入先落临时文件再 `os.replace`，避免半截文件。
 """
 
 from __future__ import annotations
@@ -40,7 +39,9 @@ from pathlib import Path
 from typing import Annotated, Any, Callable
 
 from auto_mas_core import encrypted
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
+
+from .config import legacy_fields
 
 __all__ = [
     "TOKEN_FIELDS",
@@ -59,6 +60,15 @@ TOKEN_FIELDS: tuple[str, ...] = (
     "KuroToken",
     "TaygedoToken",
 )
+
+
+TOKEN_ATTRS = {
+    "SklandToken": "skland_token",
+    "MiyousheToken": "miyoushe_token",
+    "CloudGenshinToken": "cloud_genshin_token",
+    "KuroToken": "kuro_token",
+    "TaygedoToken": "taygedo_token",
+}
 
 
 def plain(value: Any) -> str:
@@ -85,6 +95,8 @@ class AccountRecord(BaseModel):
 
     model_config = ConfigDict(extra="ignore", validate_default=True)
 
+    _normalize_keys = model_validator(mode="before")(classmethod(legacy_fields))
+
     uid: str = ""
     name: str = "账号 1"
     enabled: bool = True
@@ -93,26 +105,26 @@ class AccountRecord(BaseModel):
     # 最近一次自动签到尝试的 ISO 8601 时间；失败时不再写入 last_signed_on，
     # 仅用它保证普通自动轮每天最多尝试一次，并让兜底区分「尝试过」与「已完成」。
     last_attempt_on: str = ""
-    miyoushe_device_id: str = ""
-    miyoushe_device_fp: str = ""
+    miyoushe_device_id: Annotated[str, encrypted()] = ""
+    miyoushe_device_fp: Annotated[str, encrypted()] = ""
     # 米游币讨论区签到触发人机验证的日期（YYYY-MM-DD）。当天只记录一次并停止
     # 自动重试，等用户在官方 App 完成验证、手动清除标记后再恢复。
     coin_blocked_on: str = ""
     # 只保存用户改过的差异；缺失键按开启处理，见 `games.effective_switches`。
     game_switches: dict[str, bool] = Field(default_factory=dict)
 
-    SklandToken: Annotated[str, encrypted()] = ""
-    MiyousheToken: Annotated[str, encrypted()] = ""
-    CloudGenshinToken: Annotated[str, encrypted()] = ""
-    KuroToken: Annotated[str, encrypted()] = ""
-    TaygedoToken: Annotated[str, encrypted()] = ""
+    skland_token: Annotated[str, encrypted()] = ""
+    miyoushe_token: Annotated[str, encrypted()] = ""
+    cloud_genshin_token: Annotated[str, encrypted()] = ""
+    kuro_token: Annotated[str, encrypted()] = ""
+    taygedo_token: Annotated[str, encrypted()] = ""
 
     def token(self, field: str) -> str:
         """取某个凭据字段的明文；未登记字段返回空串。"""
 
         if field not in TOKEN_FIELDS:
             return ""
-        return plain(getattr(self, field, ""))
+        return plain(getattr(self, TOKEN_ATTRS[field], ""))
 
     def with_token(self, field: str, value: str) -> "AccountRecord":
         """返回替换了某个凭据字段的新记录。
@@ -122,7 +134,7 @@ class AccountRecord(BaseModel):
         """
 
         payload = self.model_dump()
-        payload[field] = str(value)
+        payload[TOKEN_ATTRS[field]] = str(value)
         return type(self).model_validate(payload)
 
     def signed_on(self) -> str:
@@ -180,7 +192,7 @@ class AccountsStore:
         return Config.data_path / "signflow" / "accounts.json"
 
     def load(self) -> list[AccountRecord]:
-        """读取全部账号；文件缺失、损坏或单条非法时降级而不是抛错。"""
+        """读取全部账号；文件缺失时返回空列表，损坏时拒绝覆盖原件。"""
 
         with self._lock:
             return self._load_unlocked()
@@ -191,34 +203,26 @@ class AccountsStore:
             return []
         try:
             payload = json.loads(path.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
+            if isinstance(payload, dict):
+                if payload.get("version", 1) != 1:
+                    raise ValueError
+                payload = payload["accounts"]
+            if not isinstance(payload, list):
+                raise ValueError
+            records = [AccountRecord.model_validate(item) for item in payload]
+            ids = {record.uid.strip() for record in records}
+            if "" in ids or len(ids) != len(records):
+                raise ValueError
+            return records
+        except (KeyError, TypeError, ValueError):
             self._backup()
-            return []
-
-        if isinstance(payload, dict):
-            items = payload.get("accounts", [])
-        else:
-            items = payload
-        if not isinstance(items, list):
-            self._backup()
-            return []
-
-        records: list[AccountRecord] = []
-        for item in items:
-            if not isinstance(item, dict):
-                continue
-            try:
-                record = AccountRecord.model_validate(item)
-            except Exception:
-                continue
-            if record.uid:
-                records.append(record)
-        return records
+            raise ValueError("社区账号文件损坏，请检查原件或恢复备份") from None
 
     def save(self, records: list[AccountRecord]) -> None:
         """原子写入全部账号，保留上一份为 `.bak`。"""
 
         with self._lock:
+            self._load_unlocked()
             self._save_unlocked(records)
 
     def _save_unlocked(self, records: list[AccountRecord]) -> None:
@@ -245,8 +249,10 @@ class AccountsStore:
         path = self.path
         if not path.exists():
             return
-        stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
+        stamp = path.stat().st_mtime_ns
         target = path.with_name(f"{path.name}.broken-{stamp}")
+        if target.exists():
+            return
         try:
             shutil.copy2(path, target)
         except OSError:

@@ -157,34 +157,6 @@ class ActivityCollector:
 
     # ──────────────── 查询 ────────────────
 
-    @staticmethod
-    def _credential_writer(community: Any, account_uid: str, token_field: str):
-        """构造平台刷新凭据后的回写回调。
-
-        平台实现只把「序列化后的新凭据」交回来；写哪个账号的哪个字段由
-        这里决定。回写带上发起查询时的旧值，用户在等待期间改过或清空同一
-        字段时保留用户的新值。回写失败只告警：便笺查询本身是只读的，不能
-        因为一次落盘失败就把整轮结果丢掉。
-        """
-
-        getter = getattr(community, "account", None)
-        account = getter(account_uid) if callable(getter) else None
-        expected = account.tokens.get(token_field, "") if account is not None else None
-
-        async def _write(serialized: str) -> None:
-            try:
-                kwargs = {"expected": expected} if expected is not None else {}
-                await community.save_credential(
-                    account_uid,
-                    token_field,
-                    serialized,
-                    **kwargs,
-                )
-            except Exception as error:
-                logger.warning(f"便笺凭据回写失败: {type(error).__name__}: {error}")
-
-        return _write
-
     async def query(
         self,
         account_ids: Sequence[str] | None = None,
@@ -313,11 +285,7 @@ class ActivityCollector:
                     platform=definition.platform,
                     raw_credential=token,
                     proxy=resolved_proxy,
-                    # 森空岛会在查询时轮换凭据；只查询不写回，账号组里的
-                    # token 会越来越旧，直到某天整组失效。
-                    on_credential_update=self._credential_writer(
-                        community, account_uid, token_field
-                    ),
+                    # 便笺是只读服务，凭据轮换由核心的写操作负责。
                 )
                 try:
                     discovered = await provider.discover_roles(

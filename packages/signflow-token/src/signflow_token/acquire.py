@@ -30,6 +30,8 @@ from __future__ import annotations
 
 from typing import Any
 
+from .community import capabilities as _capabilities
+
 __all__ = ["AcquireError", "AcquireFacade"]
 
 _QR_PROVIDERS = ("skland", "miyoushe")
@@ -75,11 +77,11 @@ class AcquireFacade:
         name = _qr_provider(provider)
         proxy = _community().proxy()
         if name == "skland":
-            from signflow.protocols import skland
+            skland = _capabilities().skland
 
             result = await skland.create_skland_qr_login(proxy=proxy)
         else:
-            from signflow.protocols import miyoushe_qr
+            miyoushe_qr = _capabilities().miyoushe_qr
 
             result = await miyoushe_qr.create_qr_login(proxy=proxy)
 
@@ -106,11 +108,11 @@ class AcquireFacade:
         name = _qr_provider(provider)
         proxy = _community().proxy()
         if name == "skland":
-            from signflow.protocols import skland
+            skland = _capabilities().skland
 
             result = await skland.check_skland_qr_status(ticket, device, proxy=proxy)
         else:
-            from signflow.protocols import miyoushe_qr
+            miyoushe_qr = _capabilities().miyoushe_qr
 
             result = await miyoushe_qr.check_qr_status(ticket, device, proxy=proxy)
 
@@ -138,19 +140,21 @@ class AcquireFacade:
         proxy = community.proxy()
 
         if name == "skland":
-            from signflow.protocols import skland
+            skland = _capabilities().skland
 
             serialized = await skland.finalize_skland_qr_login(credential, proxy=proxy)
             skland.validate_skland_credential(serialized)
             field = "SklandToken"
         else:
-            from signflow.protocols import miyoushe
+            miyoushe = _capabilities().miyoushe
 
             miyoushe.validate_miyoushe_cookie(credential)
             serialized = credential
             field = "MiyousheToken"
 
-        await community.save_credential(account.uid, field, serialized)
+        await community.save_credential(
+            account.uid, field, serialized, expected=account.tokens.get(field, "")
+        )
         return {"uid": account.uid, "field": field, "message": "Token 已保存"}
 
     async def password_login(
@@ -163,7 +167,7 @@ class AcquireFacade:
         if account is None:
             raise AcquireError("账号不存在")
 
-        from signflow.protocols import taygedo
+        taygedo = _capabilities().taygedo
 
         credential = await taygedo.login_taygedo_with_password(
             phone,
@@ -173,7 +177,12 @@ class AcquireFacade:
         )
         serialized = taygedo.serialize_taygedo_credential(credential)
         taygedo.validate_taygedo_credential(serialized)
-        await community.save_credential(account.uid, "TaygedoToken", serialized)
+        await community.save_credential(
+            account.uid,
+            "TaygedoToken",
+            serialized,
+            expected=account.tokens.get("TaygedoToken", ""),
+        )
         return {
             "uid": account.uid,
             "field": "TaygedoToken",

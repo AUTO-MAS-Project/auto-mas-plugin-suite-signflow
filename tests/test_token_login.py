@@ -24,7 +24,7 @@
 from __future__ import annotations
 
 import asyncio
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from types import SimpleNamespace
 
 import pytest
@@ -41,6 +41,7 @@ class _Account:
     """账号门面的最小投影。"""
 
     uid: str
+    tokens: dict[str, str] = field(default_factory=dict)
     name: str = "主号"
     enabled: bool = True
 
@@ -84,7 +85,10 @@ class _Registry:
 _PERSISTED: list[tuple[str, str, str]] = []
 
 
-async def _recorder(account_uid: str, field_name: str, credential: str) -> None:
+async def _recorder(
+    account_uid: str, field_name: str, credential: str, *, expected: str
+) -> None:
+    assert expected == ""
     """记录写回动作，避免真的改账号配置。"""
 
     _PERSISTED.append((account_uid, field_name, credential))

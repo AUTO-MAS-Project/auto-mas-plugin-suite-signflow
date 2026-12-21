@@ -36,6 +36,8 @@ from typing import Any
 
 import httpx
 
+from .community import capabilities as _capabilities
+
 SMS_URL = "https://api.kurobbs.com/user/getSmsCode"
 LOGIN_URL = "https://api.kurobbs.com/user/sdkLogin"
 
@@ -45,9 +47,9 @@ __all__ = ["LOGIN_URL", "SMS_URL", "login_with_sms", "request_sms"]
 def _headers(device: str, distinct: str) -> dict[str, str]:
     """复用宿主的库街区头部模板，登录前没有 Token 就留空。"""
 
-    from signflow.protocols import kuro
+    kuro = _capabilities().kuro
 
-    return kuro._kuro_request_headers(kuro.BBS_HEADERS, "", device, distinct)
+    return kuro.kuro_request_headers(kuro.BBS_HEADERS, "", device, distinct)
 
 
 def _check(response: httpx.Response, stage: str) -> dict[str, Any]:
@@ -79,7 +81,7 @@ async def request_sms(
 ) -> None:
     """带上极验通过的凭据请求一条短信。"""
 
-    from signflow.protocols import kuro
+    kuro = _capabilities().kuro
 
     client = kuro.create_community_client(proxy)
     try:
@@ -107,7 +109,7 @@ async def login_with_sms(
 ) -> str:
     """用短信验证码换凭据，返回可直接写进账号配置的 JSON 串。"""
 
-    from signflow.protocols import kuro
+    kuro = _capabilities().kuro
 
     client = kuro.create_community_client(proxy)
     try:

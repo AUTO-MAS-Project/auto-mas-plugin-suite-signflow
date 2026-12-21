@@ -404,7 +404,16 @@ def test_real_host_mount_and_proof_follow_host_format(
 
     package = Path(signflow.__file__).resolve().parent
     mounted = MountedFrontend.load(
-        package, "signflow", None, None, CallGate(), tool=True
+        package,
+        "signflow",
+        None,
+        None,
+        CallGate(),
+        **(
+            {"tool": True}
+            if "tool" in inspect.signature(MountedFrontend.load).parameters
+            else {}
+        ),
     )
     assert mounted is not None and mounted.diagnostics == []
     monkeypatch.setattr(local_control_auth, "_control_token", "host-test-secret")

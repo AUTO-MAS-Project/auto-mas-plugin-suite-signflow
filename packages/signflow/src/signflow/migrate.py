@@ -36,9 +36,16 @@ import json
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from typing import Any
 
-from .accounts_store import TOKEN_FIELDS, AccountRecord, AccountsStore, plain
+from .accounts_store import (
+    TOKEN_ATTRS,
+    TOKEN_FIELDS,
+    AccountRecord,
+    AccountsStore,
+    plain,
+)
 
 __all__ = [
     "MIGRATION_COMPLETED",
@@ -107,17 +114,17 @@ def _read_accounts(config: object) -> tuple[list[AccountRecord], str]:
     for raw_uid, entry in items:
         group = getattr(entry, "GameSignAccount", None)
         if group is None:
-            continue
+            return [], "旧账号分组缺失"
         record = AccountRecord(
             uid=str(raw_uid),
             name=str(getattr(group, "Name", "") or "账号 1"),
             enabled=bool(getattr(group, "Enabled", True)),
             last_signed_on=_isoformat(getattr(group, "LastSignDate", None)),
-            miyoushe_device_id=plain(getattr(group, "MiyousheDeviceId", "")),
-            miyoushe_device_fp=plain(getattr(group, "MiyousheDeviceFp", "")),
+            miyoushe_device_id=_secret(group, "MiyousheDeviceId"),
+            miyoushe_device_fp=_secret(group, "MiyousheDeviceFp"),
         )
         for field in TOKEN_FIELDS:
-            record = record.with_token(field, plain(getattr(group, field, "")))
+            record = record.with_token(field, _secret(group, field))
         records.append(record)
     return records, ""
 
@@ -164,7 +171,7 @@ def _records_from_payload(payload: Any) -> list[AccountRecord]:
     for raw_uid, entry in source.items():
         group = entry.get("GameSignAccount") if isinstance(entry, dict) else None
         if not isinstance(group, dict):
-            continue
+            raise ValueError("旧账号分组损坏")
         record = AccountRecord(
             uid=str(raw_uid),
             name=str(group.get("Name") or "账号 1"),
@@ -179,19 +186,42 @@ def _records_from_payload(payload: Any) -> list[AccountRecord]:
     return records
 
 
+def _verified_accounts(records: list[AccountRecord]) -> dict[str, tuple[str, ...]]:
+    """密文非空但不可解密时不把空字符串当作成功迁移。"""
+    verified = {}
+    for record in records:
+        if not record.uid.strip() or record.uid in verified:
+            raise ValueError("旧账号标识缺失或重复")
+        values = []
+        for key in (*TOKEN_ATTRS.values(), "miyoushe_device_id", "miyoushe_device_fp"):
+            value = getattr(record, key)
+            text = plain(value)
+            if not text and getattr(value, "ciphertext", str)():
+                raise ValueError("旧账号凭据无法解密")
+            values.append(text)
+        verified[record.uid] = (record.last_signed_on, *values)
+    return verified
+
+
+def _secret(group: object, key: str) -> str:
+    # SDK 的普通访问会把不可读密文投影为空串，迁移需要区分未填写与解密失败。
+    raw = vars(group).get(key) if hasattr(group, "__dict__") else None
+    if getattr(raw, "ciphertext", str)() and not plain(raw):
+        raise ValueError("旧账号凭据无法解密")
+    return plain(getattr(group, key, ""))
+
+
 def migrate_host_accounts(
     store: AccountsStore, *, config: object | None = None
 ) -> MigrationResult:
     """执行一次迁移，返回明确状态与搬过来的账号数。
 
     已有迁移标记或账号文件非空时不动任何数据；宿主既没有账号集合也没有可用
-    旧快照时返回无来源，避免在纯新装环境下写空文件。落盘后回读核对数量，
+    旧快照时返回无来源，避免在纯新装环境下写空文件。先在同目录暂存并回读核对账号、日期和凭据，
     确认写入成功才写完成标记；标记写失败只告警，账号文件非空本身也是幂等条件。
     """
 
     marker = migration_marker(store)
-    if marker.exists():
-        return MigrationResult(MIGRATION_SKIPPED)
     try:
         existing = store.load()
     except Exception as error:
@@ -200,7 +230,7 @@ def migrate_host_accounts(
             0,
             f"读取已有账号文件失败: {type(error).__name__}",
         )
-    if existing:
+    if existing or marker.exists():
         return MigrationResult(MIGRATION_SKIPPED)
 
     if config is None:
@@ -208,39 +238,41 @@ def migrate_host_accounts(
 
         config = Config
 
-    records, read_error = _read_accounts(config)
-    if not records:
-        legacy_records, legacy_error = _read_legacy_file(config)
-        if legacy_records:
-            records, read_error = legacy_records, ""
-        else:
-            read_error = read_error or legacy_error
+    try:
+        records, read_error = _read_accounts(config)
+        if not records:
+            legacy_records, legacy_error = _read_legacy_file(config)
+            if legacy_records:
+                records, read_error = legacy_records, ""
+            else:
+                read_error = read_error or legacy_error
+        verified = _verified_accounts(records)
+    except Exception as error:
+        return MigrationResult(
+            MIGRATION_READ_FAILED, 0, f"读取旧账号失败: {type(error).__name__}"
+        )
     if not records:
         if read_error:
             return MigrationResult(MIGRATION_READ_FAILED, 0, read_error)
         return MigrationResult(MIGRATION_NO_SOURCE)
 
+    # 先验证完整的暂存文件，避免部分写入在下次启动被误认成用户已有的账号。
     try:
-        store.save(records)
+        store.path.parent.mkdir(parents=True, exist_ok=True)
+        with TemporaryDirectory(dir=store.path.parent) as temp:
+            staged = AccountsStore(Path(temp) / "accounts.json")
+            staged.save(records)
+            persisted = staged.load()
+            if verified != _verified_accounts(persisted):
+                return MigrationResult(
+                    MIGRATION_WRITE_FAILED, 0, "账号或凭据回读不一致"
+                )
+            staged.path.replace(store.path)
     except Exception as error:
         return MigrationResult(
             MIGRATION_WRITE_FAILED,
             0,
             f"写入账号文件失败: {type(error).__name__}",
-        )
-    try:
-        persisted = store.load()
-    except Exception as error:
-        return MigrationResult(
-            MIGRATION_WRITE_FAILED,
-            0,
-            f"账号文件回读失败: {type(error).__name__}",
-        )
-    if len(persisted) < len(records):
-        return MigrationResult(
-            MIGRATION_WRITE_FAILED,
-            0,
-            f"账号落盘数量不一致（期望 {len(records)}，实际 {len(persisted)}）",
         )
 
     marker_warning = ""

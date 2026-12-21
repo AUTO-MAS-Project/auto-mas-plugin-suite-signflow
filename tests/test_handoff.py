@@ -63,67 +63,67 @@ def test_defaults_follow_host_switches() -> None:
         SignFields(),
     )
 
-    assert payload["Sign"] == {
-        "Enabled": False,
-        "Notify": False,
-        "RunOnStartup": True,
+    assert payload["sign"] == {
+        "enabled": False,
+        "notify": False,
+        "run_on_startup": True,
     }
-    assert payload["Handoff"]["SwitchesApplied"] is True
+    assert payload["handoff"]["switches_applied"] is True
 
 
 def test_user_changed_switch_is_not_overwritten() -> None:
     """插件里已经改过的字段保留用户选择，只补尚未改动的字段。"""
 
-    # 显式传入的字段视为用户已选择；Enabled 未显式改过才继承宿主 False。
-    current = SignFields(Notify=False, RunOnStartup=False)
+    # 显式传入的字段视为用户已选择；enabled 未显式改过才继承宿主 False。
+    current = SignFields(notify=False, run_on_startup=False)
     payload = host_handoff_payload(
         _host(enabled=False, notify=True, run_on_startup=True),
         current,
     )
 
-    assert payload["Sign"] == {
-        "Enabled": False,
+    assert payload["sign"] == {
+        "enabled": False,
     }
 
 
 def test_explicit_true_run_on_startup_is_not_treated_as_default() -> None:
-    """旧配置显式保存过 RunOnStartup=True 时，不能因新默认也是 True 就被宿主覆盖。"""
+    """旧配置显式保存过 run_on_startup=True 时，不能因新默认也是 True 就被宿主覆盖。"""
 
     # 构造时显式传入，模拟旧配置里确实保存过这个字段（model_fields_set 含它）。
-    current = SignFields(RunOnStartup=True)
+    current = SignFields(run_on_startup=True)
     payload = host_handoff_payload(
         _host(enabled=True, notify=True, run_on_startup=False),
         current,
     )
 
-    assert "RunOnStartup" not in payload["Sign"]
+    assert "run_on_startup" not in payload["sign"]
 
 
 def test_explicit_true_switches_are_not_treated_as_default() -> None:
-    """显式保存过 Enabled=True / Notify=True 时，即使等于默认值也不能被宿主覆盖。"""
+    """显式保存过 enabled=True / notify=True 时，即使等于默认值也不能被宿主覆盖。"""
 
-    current = SignFields(Enabled=True, Notify=True)
+    current = SignFields(enabled=True, notify=True)
     payload = host_handoff_payload(
         _host(enabled=False, notify=False, run_on_startup=False),
         current,
     )
 
-    assert payload["Sign"] == {"RunOnStartup": False}
+    assert payload["sign"] == {"run_on_startup": False}
 
 
 def test_custom_time_does_not_block_switch_handoff() -> None:
     """只改签到时间不应阻止签到开关的交接。"""
 
-    current = SignFields(Time="09:30")
+    current = SignFields(time="09:30")
     payload = host_handoff_payload(
         _host(enabled=False, notify=False, run_on_startup=False),
         current,
     )
 
-    assert payload["Sign"] == {
-        "Enabled": False,
-        "Notify": False,
-        "RunOnStartup": False,
+    assert payload["sign"] == {
+        "enabled": False,
+        "notify": False,
+        "run_on_startup": False,
     }
 
 
@@ -137,8 +137,8 @@ def test_apply_handoff_marks_only_once() -> None:
     class _FakeConfig(SignFlowConfig):
         async def update(self, patch, *, check_visibility=True):
             seen.append(patch)
-            self.Sign = patch.Sign
-            self.Handoff = patch.Handoff
+            self.sign = patch.sign
+            self.handoff = patch.handoff
 
     plugin = SimpleNamespace(config=_FakeConfig())
 
@@ -157,9 +157,9 @@ def test_apply_handoff_marks_only_once() -> None:
     asyncio.run(scenario())
 
     assert len(seen) == 1
-    assert plugin.config.Sign.Enabled is False
-    assert plugin.config.Sign.Notify is False
-    assert plugin.config.Handoff.SwitchesApplied is True
+    assert plugin.config.sign.enabled is False
+    assert plugin.config.sign.notify is False
+    assert plugin.config.handoff.switches_applied is True
 
 
 def test_apply_handoff_failure_is_reported_and_unmarked() -> None:
@@ -182,7 +182,7 @@ def test_apply_handoff_failure_is_reported_and_unmarked() -> None:
     assert result.failed is True
     assert "RuntimeError" in result.error
     assert "config update rejected" in result.error
-    assert plugin.config.Handoff.SwitchesApplied is False
+    assert plugin.config.handoff.switches_applied is False
 
 
 def test_apply_handoff_without_plugin_config_is_skipped() -> None:
