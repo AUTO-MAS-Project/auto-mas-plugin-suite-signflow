@@ -752,32 +752,44 @@ async def _run_taygedo(
         credential["deviceId"] = device_id
     account = str(credential.get("roleName") or uid or "未知用户")
 
-    cloud_task: asyncio.Task[dict[str, int | None]] | None = None
     cloud_token = str(credential.get("cloudToken") or "").strip()
     cloud_user_id = str(credential.get("cloudUserId") or "").strip()
     cloud_account = account if account != "未知用户" else cloud_user_id
     cloud_before = _to_optional_int(credential.get("cloudRemainingDuration"))
-
-    async def cancel_cloud_task() -> None:
-        if cloud_task is not None and not cloud_task.done():
-            cloud_task.cancel()
-            await asyncio.gather(cloud_task, return_exceptions=True)
-
-    # 云异环每日首次登录时长与两个签到接口互不依赖，并发发起以缩短等待时间。
-    if cloud_enabled and cloud_token and cloud_user_id:
-        cloud_device_id = str(
+    cloud_device_id = (
+        str(
             credential.get("cloudDeviceId")
             or device_id
             or _stable_device_id(cloud_user_id)
         )
-        cloud_task = asyncio.create_task(
-            get_cloud_duration(
-                cloud_token,
-                cloud_user_id,
-                cloud_device_id,
-                proxy=proxy,
+        if cloud_user_id
+        else ""
+    )
+    cloud_enabled_in_round = bool(cloud_enabled and cloud_token and cloud_user_id)
+
+    async def fetch_cloud_duration() -> tuple[
+        dict[str, int | None] | None, Exception | None
+    ]:
+        """并发拉取云异环每日首登时长；异常交由主流程统一汇总为失败结果。"""
+
+        # 云异环每日首次登录时长与两个签到接口互不依赖，并发发起以缩短等待时间。
+        try:
+            return (
+                await get_cloud_duration(
+                    cloud_token,
+                    cloud_user_id,
+                    cloud_device_id,
+                    proxy=proxy,
+                ),
+                None,
             )
-        )
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            return None, exc
+
+    cached_roles: list[dict[str, str]] | None = None
+    cached_lookup_complete: bool | None = None
 
     async def run_taygedo_actions(
         action_access_token: str,
@@ -838,22 +850,35 @@ async def _run_taygedo(
             action_roles,
             enabled_games=active_game_ids,
         )
-        community_task = (
-            asyncio.create_task(
-                _community_sign(
+
+        async def run_community() -> list[tuple[str, str, str, str]]:
+            try:
+                return await _community_sign(
                     action_access_token,
                     action_uid,
                     action_device_id,
                     community_ids=action_community_ids,
                     proxy=proxy,
                 )
-            )
-            if action_community_ids
-            else None
-        )
-        game_task = (
-            asyncio.create_task(
-                _sign_taygedo_games(
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                failure_reason = _log_taygedo_exception("塔吉多社区签到异常", exc)
+                if refresh_error_reason is not None:
+                    failure_reason = f"{refresh_error_reason}; {failure_reason}"
+                return [
+                    (
+                        TAYGEDO_COMMUNITY_NAMES[community_id],
+                        "失败",
+                        failure_reason,
+                        "",
+                    )
+                    for community_id in action_community_ids
+                ]
+
+        async def run_games() -> list[dict[str, str]]:
+            try:
+                return await _sign_taygedo_games(
                     action_access_token,
                     action_uid,
                     action_device_id,
@@ -863,210 +888,172 @@ async def _run_taygedo(
                     lookup_complete=action_lookup_complete,
                     enabled_games=active_game_ids,
                 )
-            )
-            if active_game_ids
-            else None
-        )
-
-        async def cancel_action_tasks() -> None:
-            pending_tasks = [
-                task
-                for task in (community_task, game_task)
-                if task is not None and not task.done()
-            ]
-            for task in pending_tasks:
-                task.cancel()
-            if pending_tasks:
-                await asyncio.gather(*pending_tasks, return_exceptions=True)
-
-        try:
-            community_results = await community_task if community_task else []
-        except asyncio.CancelledError:
-            await cancel_action_tasks()
-            raise
-        except Exception as exc:
-            failure_reason = _log_taygedo_exception("塔吉多社区签到异常", exc)
-            if refresh_error_reason is not None:
-                failure_reason = f"{refresh_error_reason}; {failure_reason}"
-            community_results = [
-                (
-                    TAYGEDO_COMMUNITY_NAMES[community_id],
-                    "失败",
-                    failure_reason,
-                    "",
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                reason = _log_taygedo_exception("塔吉多应用内游戏日常任务异常", exc)
+                return (
+                    [
+                        {
+                            "account": account,
+                            "game": "应用内游戏",
+                            "platform": "塔吉多",
+                            "status": "失败",
+                            "reward": "",
+                            "reason": reason,
+                        }
+                    ]
+                    if active_game_ids
+                    else []
                 )
-                for community_id in action_community_ids
-            ]
 
-        try:
-            game_results = await game_task if game_task else []
-        except asyncio.CancelledError:
-            await cancel_action_tasks()
-            raise
-        except Exception as exc:
-            reason = _log_taygedo_exception("塔吉多应用内游戏日常任务异常", exc)
-            game_results = (
-                [
-                    {
-                        "account": account,
-                        "game": "应用内游戏",
-                        "platform": "塔吉多",
-                        "status": "失败",
-                        "reward": "",
-                        "reason": reason,
-                    }
-                ]
-                if active_game_ids
-                else []
+        # 社区与游戏日常互不依赖：同一次调用作用域内并发，TaskGroup 退出即保证两者都已收尾，
+        # 也避免用裸 asyncio.create_task 留下脱离宿主管控的并发任务。
+        async with asyncio.TaskGroup() as action_group:
+            community_handle = (
+                action_group.create_task(run_community())
+                if action_community_ids
+                else None
             )
+            game_handle = (
+                action_group.create_task(run_games()) if active_game_ids else None
+            )
+        community_results = community_handle.result() if community_handle else []
+        game_results = game_handle.result() if game_handle else []
         return community_results, game_results
 
-    if _has_usable_taygedo_session(credential):
-        request_device_id = device_id or _stable_device_id(access_token)
-        cached_roles = credential.pop("_gameRoles", None)
-        cached_lookup_complete = credential.pop("_gameRolesComplete", None)
-        if not isinstance(cached_roles, list):
-            cached_roles = None
+    async def run_main_flow() -> None:
+        """在云时长查询并发进行时完成社区与游戏签到的主流程。"""
 
-        # 社区签到和应用内游戏日常任务互不依赖，同时发起以减少整体等待时间。
-        if community_ids or active_game_ids:
-            community_results, game_results = await run_taygedo_actions(
-                access_token,
-                uid,
-                request_device_id,
-            )
-        else:
-            # 只开了云异环：不碰塔吉多社区接口，云时长由独立任务完成。
-            community_results, game_results = [], []
+        nonlocal credential, refresh_error_reason, access_token, uid
+        nonlocal cached_roles, cached_lookup_complete
 
-        # accessToken 过期时只恢复一次；只有明确鉴权失败才触碰 refreshToken。
-        if (
-            credential.get("refreshToken")
-            and not runtime.refresh_attempted
-            and _taygedo_actions_need_refresh(
-                community_results,
-                game_results,
-            )
-        ):
-            runtime.refresh_attempted = True
-            try:
-                refreshed_credential = await refresh_taygedo_credential(
-                    raw,
-                    proxy=proxy,
+        if _has_usable_taygedo_session(credential):
+            request_device_id = device_id or _stable_device_id(access_token)
+            cached_roles = credential.pop("_gameRoles", None)
+            cached_lookup_complete = credential.pop("_gameRolesComplete", None)
+            if not isinstance(cached_roles, list):
+                cached_roles = None
+
+            # 社区签到和应用内游戏日常任务互不依赖，同时发起以减少整体等待时间。
+            if community_ids or active_game_ids:
+                community_results, game_results = await run_taygedo_actions(
+                    access_token,
+                    uid,
+                    request_device_id,
                 )
-                credential = runtime.track(refreshed_credential)
-                runtime.refresh_succeeded = True
-                await publish_refreshed_credential(credential)
-                access_token = str(credential.get("accessToken") or "").strip()
-                uid = str(credential.get("uid") or "").strip()
-                request_device_id = str(credential.get("deviceId") or "").strip()
-                if _has_usable_taygedo_session(credential):
-                    if community_ids or active_game_ids:
-                        community_results, game_results = await run_taygedo_actions(
-                            access_token,
-                            uid,
-                            request_device_id or _stable_device_id(access_token),
-                        )
-                    else:
-                        community_results, game_results = [], []
-            except Exception as exc:
-                refresh_error_reason = _log_taygedo_exception(
-                    "塔吉多鉴权恢复失败",
-                    exc,
-                )
+            else:
+                # 只开了云异环：不碰塔吉多社区接口，云时长由独立任务完成。
+                community_results, game_results = [], []
 
-        combined_results: list[dict[str, object]] = [
-            dict(item) for item in game_results
-        ]
-        for community_name, status, reason, reward in community_results:
-            community_result: dict[str, object] = {
-                "account": account,
-                "game": community_name,
-                "platform": "塔吉多",
-                "status": status,
-                "reward": reward,
-                "reason": reason,
-            }
-            matched = [
-                index
-                for index, item in enumerate(combined_results)
-                if item.get("game") == community_name
+            # accessToken 过期时只恢复一次；只有明确鉴权失败才触碰 refreshToken。
+            if (
+                credential.get("refreshToken")
+                and not runtime.refresh_attempted
+                and _taygedo_actions_need_refresh(
+                    community_results,
+                    game_results,
+                )
+            ):
+                runtime.refresh_attempted = True
+                try:
+                    refreshed_credential = await refresh_taygedo_credential(
+                        raw,
+                        proxy=proxy,
+                    )
+                    credential = runtime.track(refreshed_credential)
+                    runtime.refresh_succeeded = True
+                    await publish_refreshed_credential(credential)
+                    access_token = str(credential.get("accessToken") or "").strip()
+                    uid = str(credential.get("uid") or "").strip()
+                    request_device_id = str(credential.get("deviceId") or "").strip()
+                    if _has_usable_taygedo_session(credential):
+                        if community_ids or active_game_ids:
+                            community_results, game_results = await run_taygedo_actions(
+                                access_token,
+                                uid,
+                                request_device_id or _stable_device_id(access_token),
+                            )
+                        else:
+                            community_results, game_results = [], []
+                except Exception as exc:
+                    refresh_error_reason = _log_taygedo_exception(
+                        "塔吉多鉴权恢复失败",
+                        exc,
+                    )
+
+            combined_results: list[dict[str, object]] = [
+                dict(item) for item in game_results
             ]
-            if not matched:
-                # 角色查询异常时保留社区诊断，不能因无法关联角色而隐藏失败。
-                combined_results.append(community_result)
-                continue
-            for index in matched:
-                combined_results[index] = merge_community_sign_result(
-                    combined_results[index],
-                    community_result,
-                    include_reward=index == matched[0],
-                )
-        results.extend(combined_results)
-    elif refresh_error_reason is not None:
-        results.extend(
-            {
-                "account": account,
-                "game": TAYGEDO_COMMUNITY_NAMES[community_id],
-                "platform": "塔吉多",
-                "status": "失败",
-                "reward": "",
-                "reason": refresh_error_reason,
-            }
-            for community_id in community_ids
-        )
-    elif access_token or credential.get("refreshToken"):
-        results.extend(
-            {
-                "account": account,
-                "game": TAYGEDO_COMMUNITY_NAMES[community_id],
-                "platform": "塔吉多",
-                "status": "失败",
-                "reward": "",
-                "reason": "刷新后缺少 uid 或 accessToken",
-            }
-            for community_id in community_ids
-        )
-
-    if cloud_task is not None:
-        try:
-            duration = await cloud_task
-            cloud_verified, cloud_completed, cloud_reason = _verify_cloud_duration(
-                before=cloud_before,
-                duration=duration,
-            )
-            cloud_already_claimed = (
-                duration.get("gave") is not None and duration["gave"] <= 0
-            )
-            if duration.get("remained") is not None:
-                credential["cloudRemainingDuration"] = str(duration["remained"])
-            results.append(
-                {
-                    "account": cloud_account,
-                    "game": "云异环",
-                    "platform": "云异环",
-                    "status": (
-                        "成功"
-                        if cloud_verified
-                        else "已签到"
-                        if cloud_already_claimed
-                        else "失败"
-                    ),
-                    # 返回剩余时长不等于确认了每日首登奖励；未确认时不把时长混入失败通知。
-                    "reward": (
-                        _format_duration(duration)
-                        if cloud_verified or cloud_already_claimed
-                        else ""
-                    ),
-                    "reason": cloud_reason,
-                    "_completed": cloud_completed or cloud_already_claimed,
+            for community_name, status, reason, reward in community_results:
+                community_result: dict[str, object] = {
+                    "account": account,
+                    "game": community_name,
+                    "platform": "塔吉多",
+                    "status": status,
+                    "reward": reward,
+                    "reason": reason,
                 }
+                matched = [
+                    index
+                    for index, item in enumerate(combined_results)
+                    if item.get("game") == community_name
+                ]
+                if not matched:
+                    # 角色查询异常时保留社区诊断，不能因无法关联角色而隐藏失败。
+                    combined_results.append(community_result)
+                    continue
+                for index in matched:
+                    combined_results[index] = merge_community_sign_result(
+                        combined_results[index],
+                        community_result,
+                        include_reward=index == matched[0],
+                    )
+            results.extend(combined_results)
+        elif refresh_error_reason is not None:
+            results.extend(
+                {
+                    "account": account,
+                    "game": TAYGEDO_COMMUNITY_NAMES[community_id],
+                    "platform": "塔吉多",
+                    "status": "失败",
+                    "reward": "",
+                    "reason": refresh_error_reason,
+                }
+                for community_id in community_ids
             )
-        except asyncio.CancelledError:
-            await cancel_cloud_task()
-            raise
-        except Exception as exc:
-            reason = _log_taygedo_exception("云异环时长查询异常", exc)
+        elif access_token or credential.get("refreshToken"):
+            results.extend(
+                {
+                    "account": account,
+                    "game": TAYGEDO_COMMUNITY_NAMES[community_id],
+                    "platform": "塔吉多",
+                    "status": "失败",
+                    "reward": "",
+                    "reason": "刷新后缺少 uid 或 accessToken",
+                }
+                for community_id in community_ids
+            )
+
+    cloud_outcome: tuple[dict[str, int | None] | None, Exception | None] | None = None
+    if cloud_enabled_in_round:
+        try:
+            async with asyncio.TaskGroup() as cloud_group:
+                cloud_handle = cloud_group.create_task(fetch_cloud_duration())
+                await run_main_flow()
+        except BaseExceptionGroup as task_group_error:
+            # 主流程异常按原样向上抛；TaskGroup 只负责保证云时长查询在同域内收尾。
+            raise task_group_error.exceptions[0] from None
+        cloud_outcome = cloud_handle.result()
+    else:
+        await run_main_flow()
+
+    if cloud_outcome is not None:
+        duration, cloud_error = cloud_outcome
+        if cloud_error is not None:
+            cloud_reason_text = _log_taygedo_exception(
+                "云异环时长查询异常", cloud_error
+            )
             results.append(
                 {
                     "account": cloud_account,
@@ -1074,9 +1061,56 @@ async def _run_taygedo(
                     "platform": "云异环",
                     "status": "失败",
                     "reward": "",
-                    "reason": reason,
+                    "reason": cloud_reason_text,
                 }
             )
+        else:
+            try:
+                cloud_verified, cloud_completed, cloud_reason = _verify_cloud_duration(
+                    before=cloud_before,
+                    duration=duration,
+                )
+                cloud_already_claimed = (
+                    duration.get("gave") is not None and duration["gave"] <= 0
+                )
+                if duration.get("remained") is not None:
+                    credential["cloudRemainingDuration"] = str(duration["remained"])
+                results.append(
+                    {
+                        "account": cloud_account,
+                        "game": "云异环",
+                        "platform": "云异环",
+                        "status": (
+                            "成功"
+                            if cloud_verified
+                            else "已签到"
+                            if cloud_already_claimed
+                            else "失败"
+                        ),
+                        # 返回剩余时长不等于确认了每日首登奖励；未确认时不把时长混入失败通知。
+                        "reward": (
+                            _format_duration(duration)
+                            if cloud_verified or cloud_already_claimed
+                            else ""
+                        ),
+                        "reason": cloud_reason,
+                        "_completed": cloud_completed or cloud_already_claimed,
+                    }
+                )
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                reason = _log_taygedo_exception("云异环时长查询异常", exc)
+                results.append(
+                    {
+                        "account": cloud_account,
+                        "game": "云异环",
+                        "platform": "云异环",
+                        "status": "失败",
+                        "reward": "",
+                        "reason": reason,
+                    }
+                )
 
     return results, credential
 

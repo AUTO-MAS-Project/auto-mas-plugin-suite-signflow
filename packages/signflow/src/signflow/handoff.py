@@ -33,11 +33,42 @@
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from typing import Any
 
 from .config import SignFields
 
-__all__ = ["apply_host_handoff", "host_handoff_payload"]
+__all__ = [
+    "HANDOFF_APPLIED",
+    "HANDOFF_FAILED",
+    "HANDOFF_SKIPPED",
+    "HandoffResult",
+    "apply_host_handoff",
+    "host_handoff_payload",
+]
+
+HANDOFF_APPLIED = "applied"
+HANDOFF_SKIPPED = "skipped"
+HANDOFF_FAILED = "failed"
+
+
+@dataclass(frozen=True)
+class HandoffResult:
+    """交接结果：区分成功、不需要与失败，供启用流程决定是否自动调度。
+
+    失败时保留可诊断且不含凭据的错误摘要（配置更新只涉及布尔开关）。
+    """
+
+    status: str
+    error: str = ""
+
+    @property
+    def applied(self) -> bool:
+        return self.status == HANDOFF_APPLIED
+
+    @property
+    def failed(self) -> bool:
+        return self.status == HANDOFF_FAILED
 
 
 def _host_sign_settings(config: object | None) -> Any | None:
@@ -73,16 +104,21 @@ def host_handoff_payload(host: object, current: SignFields | None) -> dict[str, 
 
     defaults = SignFields()
     current = current if isinstance(current, SignFields) else defaults
+    # 用户已经在插件设置里显式保存过的字段一律保留，即使值恰好等于默认值；
+    # 只有从未改过的字段才继承宿主旧值，三个开关采用同一套显式判断。
+    explicit = getattr(current, "model_fields_set", set())
 
     sign: dict[str, object] = {}
-    if current.Enabled == defaults.Enabled:
+    if "Enabled" not in explicit and current.Enabled == defaults.Enabled:
         sign["Enabled"] = bool(_host_value(host, "Enabled", default=True))
-    if current.Notify == defaults.Notify:
+    if "Notify" not in explicit and current.Notify == defaults.Notify:
         sign["Notify"] = bool(
             _host_value(host, "NotifyEnabled", "Notify", default=True)
         )
-    if current.RunOnStartup == defaults.RunOnStartup:
-        sign["RunOnStartup"] = bool(_host_value(host, "RunOnStartup", default=False))
+    # RunOnStartup 的默认值在本版由关闭改为开启。旧配置只要显式保存过该字段，
+    # 即使值恰好等于新默认（True）也算用户选择，不能被旧宿主的 False 覆盖。
+    if "RunOnStartup" not in explicit and current.RunOnStartup == defaults.RunOnStartup:
+        sign["RunOnStartup"] = bool(_host_value(host, "RunOnStartup", default=True))
 
     return {
         "Sign": sign,
@@ -90,23 +126,27 @@ def host_handoff_payload(host: object, current: SignFields | None) -> dict[str, 
     }
 
 
-async def apply_host_handoff(plugin: object, *, config: object | None = None) -> bool:
+async def apply_host_handoff(
+    plugin: object, *, config: object | None = None
+) -> HandoffResult:
     """首次启用时把宿主签到开关接到插件配置；已交接或宿主无配置时不动。
 
-    返回 `True` 表示本次写入了交接标记，供启用日志使用。
+    返回交接状态：`applied` 表示本次写入了交接标记；`skipped` 表示
+    不需要或已经交接过；`failed` 表示配置更新失败，调用方应暂停自动调度
+    以免按新默认值误开签到，下次启用时会再试。
     """
 
     plugin_config = getattr(plugin, "config", None)
     if plugin_config is None:
-        return False
+        return HandoffResult(HANDOFF_SKIPPED)
 
     handoff = getattr(plugin_config, "Handoff", None)
     if handoff is not None and bool(getattr(handoff, "SwitchesApplied", False)):
-        return False
+        return HandoffResult(HANDOFF_SKIPPED)
 
     host = _host_sign_settings(config)
     if host is None:
-        return False
+        return HandoffResult(HANDOFF_SKIPPED)
 
     payload = host_handoff_payload(host, getattr(plugin_config, "Sign", None))
     try:
@@ -114,7 +154,8 @@ async def apply_host_handoff(plugin: object, *, config: object | None = None) ->
             type(plugin_config).model_validate(payload),
             check_visibility=False,
         )
-    except Exception:
-        # 交接失败不能让插件启用失败，但也不能写标记：下次启用会再试。
-        return False
-    return True
+    except Exception as error:
+        # 只记录异常类型与摘要，交接载荷只有布尔开关，不含凭据。
+        detail = f"{type(error).__name__}: {error}".strip()[:200]
+        return HandoffResult(HANDOFF_FAILED, detail)
+    return HandoffResult(HANDOFF_APPLIED)

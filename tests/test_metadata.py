@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 
 import pytest
-from signflow.api import get_metadata
+from _api_support import call_route, install_panel, routes_for
 
 pytest.importorskip("auto_mas_core")
 
@@ -13,26 +13,54 @@ pytest.importorskip("auto_mas_core")
 class _Services:
     """按服务名返回预设能力，模拟宿主 ServiceRegistry 的只读面。"""
 
-    def __init__(self, *, notes=True, gacha=True, token=True, actions=None):
+    def __init__(
+        self,
+        *,
+        notes=True,
+        gacha=True,
+        token=True,
+        actions=None,
+        cookie=False,
+        cookie_fields=None,
+    ):
         self._available = {
             "signflow.notes": notes,
             "signflow.gacha": gacha,
             "signflow.token": token,
+            "signflow.cookie": cookie,
         }
         self._actions = actions
+        self._cookie_fields = cookie_fields
 
     def get(self, name: str, default=None):
         if name == "signflow.token.capabilities":
             return (lambda: self._actions) if self._actions is not None else default
+        if name == "signflow.cookie.fields":
+            return (
+                (lambda: self._cookie_fields)
+                if self._cookie_fields is not None
+                else default
+            )
         if name in self._available and self._available[name]:
             return object()
         return default
 
 
-def _patch(monkeypatch, services) -> None:
-    from auto_mas_core import Plugin
+_ACTIVE_SERVICES = None
 
-    monkeypatch.setattr(Plugin, "services", services, raising=False)
+
+def _patch(monkeypatch, services) -> None:
+    """装上工具面板身份，并把服务表交给本次路由替身。"""
+
+    global _ACTIVE_SERVICES
+    _ACTIVE_SERVICES = services
+    install_panel(monkeypatch, services)
+
+
+async def get_metadata():
+    """按新形态调用能力清单端点：面板身份 + 本机凭据。"""
+
+    return await call_route(routes_for(_ACTIVE_SERVICES), "get_metadata", method="GET")
 
 
 def test_metadata_reports_stable_ids_and_token_actions(monkeypatch) -> None:
@@ -63,7 +91,12 @@ def test_metadata_reports_stable_ids_and_token_actions(monkeypatch) -> None:
     ]
     assert by_field["MiyousheToken"].games[-1].name == "星布谷地"
     assert [game.id for game in by_field["CloudGenshinToken"].games] == ["genshin"]
-    assert result.features == {"notes": "ready", "gacha": "ready", "token": "ready"}
+    assert result.features == {
+        "notes": "ready",
+        "gacha": "ready",
+        "token": "ready",
+        "cookie": "unavailable",
+    }
 
 
 def test_metadata_hides_actions_when_token_plugin_is_old(monkeypatch) -> None:
@@ -88,5 +121,6 @@ def test_metadata_marks_missing_companions_unavailable(monkeypatch) -> None:
         "notes": "unavailable",
         "gacha": "unavailable",
         "token": "unavailable",
+        "cookie": "unavailable",
     }
     assert len(result.credentials) == 5

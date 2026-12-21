@@ -24,17 +24,19 @@ from __future__ import annotations
 
 import asyncio
 
-from signflow.api import (
-    GachaFetchIn,
-    GachaQueryIn,
-    fetch_gacha_records,
-    get_gacha_games,
-    query_gacha_records,
-)
+from _api_support import call_route, install_panel, routes_for
+from signflow.api import GachaFetchIn, GachaQueryIn
 
 
 class _Missing:
     """未安装抽卡插件时的服务面：require 一律抛 PluginError。"""
+
+    def get(self, name: str, default=None):
+        """写锁服务始终由核心插件提供；缺失抽卡插件不影响写锁查询。"""
+
+        if name == "signflow.community.writable":
+            return lambda: ""
+        return default
 
     def require(self, name: str):
         """模拟宿主未登记抽卡服务。"""
@@ -49,6 +51,13 @@ class _Services:
 
     def __init__(self, plugin: object) -> None:
         self._plugin = plugin
+
+    def get(self, name: str, default=None):
+        """写锁查询默认放行；未安装抽卡插件时不影响写接口的鉴权路径。"""
+
+        if name == "signflow.community.writable":
+            return lambda: ""
+        return default
 
     def require(self, name: str):
         """把服务名映射到插件方法，名字写错即报错。"""
@@ -99,12 +108,37 @@ class _Plugin:
         return self._fetch_result or {}
 
 
+_ACTIVE_SERVICES = None
+
+
 def _patch(monkeypatch, services) -> None:
-    """换掉宿主服务表，避免真的去加载插件。"""
+    """装上工具面板身份，并把服务表交给本次路由替身。"""
 
-    from auto_mas_core import Plugin
+    global _ACTIVE_SERVICES
+    _ACTIVE_SERVICES = services
+    install_panel(monkeypatch, services)
 
-    monkeypatch.setattr(Plugin, "services", services, raising=False)
+
+async def get_gacha_games():
+    return await call_route(
+        routes_for(_ACTIVE_SERVICES), "get_gacha_games", method="GET"
+    )
+
+
+async def query_gacha_records(payload: GachaQueryIn):
+    return await call_route(
+        routes_for(_ACTIVE_SERVICES),
+        "query_gacha_records",
+        body=payload.model_dump(),
+    )
+
+
+async def fetch_gacha_records(payload: GachaFetchIn):
+    return await call_route(
+        routes_for(_ACTIVE_SERVICES),
+        "fetch_gacha_records",
+        body=payload.model_dump(),
+    )
 
 
 def test_games_reports_missing_plugin(monkeypatch) -> None:

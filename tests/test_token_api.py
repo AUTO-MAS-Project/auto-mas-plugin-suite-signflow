@@ -24,22 +24,30 @@ from __future__ import annotations
 
 import asyncio
 
+from _api_support import call_route, install_panel, routes_for
 from signflow.api import (
+    TokenLoginCancelIn,
     TokenLoginOpenIn,
     TokenLoginSendIn,
     TokenLoginSubmitIn,
+    TokenPasswordLoginIn,
+    TokenQrCheckIn,
+    TokenQrCreateIn,
+    TokenQrSaveIn,
     TokenRefreshIn,
     TokenStatusIn,
-    open_token_login,
-    query_token_status,
-    refresh_token_credential,
-    send_token_login_code,
-    submit_token_login_code,
 )
 
 
 class _Missing:
     """未安装 Token 插件时的服务面：require 一律抛 PluginError。"""
+
+    def get(self, name: str, default=None):
+        """写锁服务始终由核心插件提供；缺失 Token 插件不影响写锁查询。"""
+
+        if name == "signflow.community.writable":
+            return lambda: ""
+        return default
 
     def require(self, name: str):
         """模拟宿主未登记 Token 服务。"""
@@ -55,6 +63,13 @@ class _Services:
     def __init__(self, plugin: object) -> None:
         self._plugin = plugin
 
+    def get(self, name: str, default=None):
+        """写锁查询默认放行；Token 服务仍走 require。"""
+
+        if name == "signflow.community.writable":
+            return lambda: ""
+        return default
+
     def require(self, name: str):
         """把服务名映射到插件方法，名字写错即报错。"""
 
@@ -65,6 +80,11 @@ class _Services:
             "signflow.token.login.send": "send_login_code",
             "signflow.token.login.submit": "submit_login_code",
             "signflow.token.login.account_uid": "supports_account_uid",
+            "signflow.token.login.cancel": "cancel_login",
+            "signflow.token.qr.create": "create_qr_login",
+            "signflow.token.qr.check": "check_qr_login",
+            "signflow.token.qr.save": "save_qr_login",
+            "signflow.token.password.login": "password_login",
         }
         method = getattr(self._plugin, mapping[name], None)
         if method is None:
@@ -85,17 +105,32 @@ class _Plugin:
         open_result=None,
         send_result=None,
         submit_result=None,
+        qr_create_result=None,
+        qr_check_result=None,
+        qr_save_result=None,
+        password_result=None,
         supports_account_uid: bool = True,
         error=None,
+        acquire_error=None,
     ) -> None:
         self._status_result = status_result
         self._refresh_result = refresh_result
         self._open_result = open_result or {}
         self._send_result = send_result or {}
         self._submit_result = submit_result or {}
+        self._qr_create_result = qr_create_result or {}
+        self._qr_check_result = qr_check_result or {}
+        self._qr_save_result = qr_save_result or {}
+        self._password_result = password_result or {}
         self._supports_account_uid = supports_account_uid
         self._error = error
+        self._acquire_error = acquire_error
         self.submit_calls: list[tuple[str, str, str | None]] = []
+        self.cancel_calls: list[str] = []
+        self.qr_create_calls: list[str] = []
+        self.qr_check_calls: list[tuple[str, str, str]] = []
+        self.qr_save_calls: list[tuple[str, str, str]] = []
+        self.password_calls: list[tuple[str, str, str]] = []
 
     async def credential_status(self, account_ids=None):
         """返回预置的状态盘点结果。"""
@@ -138,13 +173,115 @@ class _Plugin:
             raise self._error
         return self._submit_result
 
+    async def cancel_login(self, session_id):
+        """记录会话关闭请求。"""
+
+        self.cancel_calls.append(session_id)
+        if self._error is not None:
+            raise self._error
+
+    async def create_qr_login(self, provider):
+        """返回预置的二维码创建结果，并记录平台参数。"""
+
+        self.qr_create_calls.append(provider)
+        if self._acquire_error is not None:
+            raise self._acquire_error
+        if self._error is not None:
+            raise self._error
+        return self._qr_create_result
+
+    async def check_qr_login(self, provider, ticket, device=""):
+        """返回预置的二维码状态结果，并记录轮询参数。"""
+
+        self.qr_check_calls.append((provider, ticket, device))
+        if self._acquire_error is not None:
+            raise self._acquire_error
+        if self._error is not None:
+            raise self._error
+        return self._qr_check_result
+
+    async def save_qr_login(self, account_uid, provider, credential):
+        """返回预置的扫码保存结果，并记录写回参数。"""
+
+        self.qr_save_calls.append((account_uid, provider, credential))
+        if self._acquire_error is not None:
+            raise self._acquire_error
+        if self._error is not None:
+            raise self._error
+        return self._qr_save_result
+
+    async def password_login(self, account_uid, phone, password):
+        """返回预置的账密登录结果，并记录代发参数。"""
+
+        self.password_calls.append((account_uid, phone, password))
+        if self._acquire_error is not None:
+            raise self._acquire_error
+        if self._error is not None:
+            raise self._error
+        return self._password_result
+
+
+_ACTIVE_SERVICES = None
+
 
 def _patch(monkeypatch, services) -> None:
-    """换掉宿主服务表，避免真的去加载插件。"""
+    """装上工具面板身份，并把服务表交给本次路由替身。"""
 
-    from auto_mas_core import Plugin
+    global _ACTIVE_SERVICES
+    _ACTIVE_SERVICES = services
+    install_panel(monkeypatch, services)
 
-    monkeypatch.setattr(Plugin, "services", services, raising=False)
+
+def _routes():
+    return routes_for(_ACTIVE_SERVICES)
+
+
+async def query_token_status(payload: TokenStatusIn):
+    return await call_route(_routes(), "query_token_status", body=payload.model_dump())
+
+
+async def refresh_token_credential(payload: TokenRefreshIn):
+    return await call_route(
+        _routes(), "refresh_token_credential", body=payload.model_dump()
+    )
+
+
+async def open_token_login(payload: TokenLoginOpenIn):
+    return await call_route(_routes(), "open_token_login", body=payload.model_dump())
+
+
+async def send_token_login_code(payload: TokenLoginSendIn):
+    return await call_route(
+        _routes(), "send_token_login_code", body=payload.model_dump()
+    )
+
+
+async def submit_token_login_code(payload: TokenLoginSubmitIn):
+    return await call_route(
+        _routes(), "submit_token_login_code", body=payload.model_dump()
+    )
+
+
+async def cancel_token_login(payload: TokenLoginCancelIn):
+    return await call_route(_routes(), "cancel_token_login", body=payload.model_dump())
+
+
+async def create_token_qr(payload: TokenQrCreateIn):
+    return await call_route(_routes(), "create_token_qr", body=payload.model_dump())
+
+
+async def check_token_qr(payload: TokenQrCheckIn):
+    return await call_route(_routes(), "check_token_qr", body=payload.model_dump())
+
+
+async def save_token_qr(payload: TokenQrSaveIn):
+    return await call_route(_routes(), "save_token_qr", body=payload.model_dump())
+
+
+async def password_token_login(payload: TokenPasswordLoginIn):
+    return await call_route(
+        _routes(), "password_token_login", body=payload.model_dump()
+    )
 
 
 def test_status_reports_missing_plugin(monkeypatch) -> None:
@@ -469,3 +606,290 @@ def test_login_submit_hides_internal_error(monkeypatch) -> None:
 
     assert result.code == 500
     assert result.message == "提交短信验证码失败"
+
+
+def test_login_send_marks_session_expired(monkeypatch) -> None:
+    """会话失效时带稳定标识，面板据此清掉旧会话并重新开窗。"""
+
+    class _Expired(ValueError):
+        """模拟门面的会话失效异常。"""
+
+        code = "session_expired"
+
+    _patch(
+        monkeypatch, _Services(_Plugin(error=_Expired("短信登录已过期，请重新开始")))
+    )
+
+    result = asyncio.run(send_token_login_code(TokenLoginSendIn(sessionId="s1")))
+
+    assert result.code == 400
+    assert result.sessionExpired is True
+    assert result.message == "短信登录已过期，请重新开始"
+
+
+def test_login_submit_marks_session_expired(monkeypatch) -> None:
+    """提交阶段会话失效同样带上失效标识。"""
+
+    class _Expired(ValueError):
+        """模拟门面的会话失效异常。"""
+
+        code = "session_expired"
+
+    _patch(
+        monkeypatch, _Services(_Plugin(error=_Expired("短信登录已过期，请重新开始")))
+    )
+
+    result = asyncio.run(
+        submit_token_login_code(TokenLoginSubmitIn(sessionId="s1", code="123456"))
+    )
+
+    assert result.code == 400
+    assert result.sessionExpired is True
+
+
+def test_login_cancel_releases_session(monkeypatch) -> None:
+    """关闭短信登录窗口时把会话号转交给 Token 插件释放。"""
+
+    plugin = _Plugin()
+    _patch(monkeypatch, _Services(plugin))
+
+    result = asyncio.run(cancel_token_login(TokenLoginCancelIn(sessionId="s1")))
+
+    assert result.code == 200
+    assert result.message == "短信登录会话已关闭"
+    assert plugin.cancel_calls == ["s1"]
+
+
+def test_login_cancel_reports_missing_plugin(monkeypatch) -> None:
+    """未启用 Token 插件时关闭会话按失败返回，调用方可以忽略。"""
+
+    _patch(monkeypatch, _Missing())
+
+    result = asyncio.run(cancel_token_login(TokenLoginCancelIn(sessionId="s1")))
+
+    assert result.code == 400
+    assert result.message == "Token 获取插件未启用"
+
+
+def test_qr_create_reports_missing_plugin(monkeypatch) -> None:
+    """Token 插件未启用时扫码创建按未启用拒绝，核心不直连上游。"""
+
+    _patch(monkeypatch, _Missing())
+
+    result = asyncio.run(create_token_qr(TokenQrCreateIn(provider="skland")))
+
+    assert result.code == 400
+    assert result.status == "error"
+    assert result.message == "Token 获取插件未启用"
+
+
+def test_qr_create_returns_session(monkeypatch) -> None:
+    """扫码会话字段原样透传，且不要求核心持有协议实现。"""
+
+    plugin = _Plugin(
+        qr_create_result={
+            "ticket": "t1",
+            "qr_url": "https://example.invalid/qr",
+            "device": "d1",
+        }
+    )
+    _patch(monkeypatch, _Services(plugin))
+
+    result = asyncio.run(create_token_qr(TokenQrCreateIn(provider="skland")))
+
+    assert result.code == 200
+    assert result.ticket == "t1"
+    assert result.qr_url == "https://example.invalid/qr"
+    assert result.device == "d1"
+    assert plugin.qr_create_calls == ["skland"]
+
+
+def test_qr_create_keeps_acquire_status(monkeypatch) -> None:
+    """插件给出的可读原因与状态码原样上抛，便于定位上游失败。"""
+
+    from signflow_token.acquire import AcquireError
+
+    _patch(
+        monkeypatch,
+        _Services(
+            _Plugin(
+                acquire_error=AcquireError("二维码创建失败，请稍后重试", status=500)
+            )
+        ),
+    )
+
+    result = asyncio.run(create_token_qr(TokenQrCreateIn(provider="miyoushe")))
+
+    assert result.code == 500
+    assert result.message == "二维码创建失败，请稍后重试"
+
+
+def test_qr_create_hides_internal_error(monkeypatch) -> None:
+    """未知异常只回通用结论。"""
+
+    _patch(monkeypatch, _Services(_Plugin(error=RuntimeError("boom"))))
+
+    result = asyncio.run(create_token_qr(TokenQrCreateIn(provider="skland")))
+
+    assert result.code == 500
+    assert result.message == "二维码创建失败，请稍后重试"
+
+
+def test_qr_check_maps_status(monkeypatch) -> None:
+    """轮询结果按契约映射，平台未返回的字段回空串。"""
+
+    plugin = _Plugin(
+        qr_check_result={
+            "status": "ScanSuccess",
+            "message": "已扫描",
+            "scan_code": "code-1",
+            "cookies_str": "a=b",
+        }
+    )
+    _patch(monkeypatch, _Services(plugin))
+
+    result = asyncio.run(
+        check_token_qr(TokenQrCheckIn(provider="miyoushe", ticket="t1", device="d1"))
+    )
+
+    assert result.code == 200
+    assert result.status == "ScanSuccess"
+    assert result.message == "已扫描"
+    assert result.scan_code == "code-1"
+    assert result.cookies_str == "a=b"
+    assert plugin.qr_check_calls == [("miyoushe", "t1", "d1")]
+
+
+def test_qr_check_reports_missing_plugin(monkeypatch) -> None:
+    """Token 插件未启用时轮询按未启用拒绝。"""
+
+    _patch(monkeypatch, _Missing())
+
+    result = asyncio.run(check_token_qr(TokenQrCheckIn(provider="skland", ticket="t1")))
+
+    assert result.code == 400
+    assert result.status == "error"
+    assert result.message == "Token 获取插件未启用"
+
+
+def test_qr_check_hides_internal_error(monkeypatch) -> None:
+    """未知异常只回通用结论。"""
+
+    _patch(monkeypatch, _Services(_Plugin(error=RuntimeError("boom"))))
+
+    result = asyncio.run(check_token_qr(TokenQrCheckIn(provider="skland", ticket="t1")))
+
+    assert result.code == 500
+    assert result.status == "Error"
+    assert result.message == "二维码状态查询失败，请稍后重试"
+
+
+def test_qr_save_forwards_credential(monkeypatch) -> None:
+    """扫码保存把账号、平台与凭据交给 Token 插件，不回显凭据原文。"""
+
+    plugin = _Plugin(
+        qr_save_result={"uid": "a", "field": "SklandToken", "message": "Token 已保存"}
+    )
+    _patch(monkeypatch, _Services(plugin))
+
+    result = asyncio.run(
+        save_token_qr(
+            TokenQrSaveIn(accountUid="a", provider="skland", credential="secret-code")
+        )
+    )
+
+    assert result.code == 200
+    assert result.uid == "a"
+    assert result.field == "SklandToken"
+    assert result.message == "Token 已保存"
+    assert plugin.qr_save_calls == [("a", "skland", "secret-code")]
+    assert "secret-code" not in result.model_dump_json()
+
+
+def test_qr_save_reports_missing_plugin(monkeypatch) -> None:
+    """Token 插件未启用时保存按未启用拒绝。"""
+
+    _patch(monkeypatch, _Missing())
+
+    result = asyncio.run(
+        save_token_qr(
+            TokenQrSaveIn(accountUid="a", provider="skland", credential="secret-code")
+        )
+    )
+
+    assert result.code == 400
+    assert result.message == "Token 获取插件未启用"
+
+
+def test_qr_save_keeps_acquire_status(monkeypatch) -> None:
+    """账号不存在等业务错误原样透出。"""
+
+    _patch(
+        monkeypatch,
+        _Services(_Plugin(error=ValueError("账号不存在"))),
+    )
+
+    result = asyncio.run(
+        save_token_qr(
+            TokenQrSaveIn(accountUid="a", provider="skland", credential="secret-code")
+        )
+    )
+
+    assert result.code == 400
+    assert result.message == "账号不存在"
+
+
+def test_password_login_forwards_credentials(monkeypatch) -> None:
+    """账密登录把账号、手机号与密码交给 Token 插件，不保存也不回显密码。"""
+
+    plugin = _Plugin(
+        password_result={
+            "uid": "a",
+            "field": "TaygedoToken",
+            "message": "塔吉多 Token 已保存",
+        }
+    )
+    _patch(monkeypatch, _Services(plugin))
+
+    result = asyncio.run(
+        password_token_login(
+            TokenPasswordLoginIn(accountUid="a", phone="13800000000", password="pw")
+        )
+    )
+
+    assert result.code == 200
+    assert result.uid == "a"
+    assert result.field == "TaygedoToken"
+    assert result.message == "塔吉多 Token 已保存"
+    assert plugin.password_calls == [("a", "13800000000", "pw")]
+    assert "pw" not in result.model_dump_json()
+
+
+def test_password_login_reports_missing_plugin(monkeypatch) -> None:
+    """Token 插件未启用时账密登录按未启用拒绝。"""
+
+    _patch(monkeypatch, _Missing())
+
+    result = asyncio.run(
+        password_token_login(
+            TokenPasswordLoginIn(accountUid="a", phone="13800000000", password="pw")
+        )
+    )
+
+    assert result.code == 400
+    assert result.message == "Token 获取插件未启用"
+
+
+def test_password_login_hides_internal_error(monkeypatch) -> None:
+    """未知异常只回通用结论。"""
+
+    _patch(monkeypatch, _Services(_Plugin(error=RuntimeError("boom"))))
+
+    result = asyncio.run(
+        password_token_login(
+            TokenPasswordLoginIn(accountUid="a", phone="13800000000", password="pw")
+        )
+    )
+
+    assert result.code == 500
+    assert result.message == "塔吉多登录失败，请稍后重试"

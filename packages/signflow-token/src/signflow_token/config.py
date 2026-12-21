@@ -36,9 +36,9 @@ from pydantic import Field
 class CaptchaFields(ConfigGroup):
     """人机验证策略。"""
 
-    Mode: Literal["manual", "yunma"] = Field(
-        default="manual",
-        description="人机验证方式（manual 为人工完成，yunma 为本机调用云码识别）",
+    Mode: Literal["yunma", "manual"] = Field(
+        default="yunma",
+        description="人机验证方式（yunma 为自动验证：本机滑动识别，图标题必要时调云码；manual 为手动完成验证码）",
     )
 
     YunmaToken: Annotated[str, encrypted()] = Field(

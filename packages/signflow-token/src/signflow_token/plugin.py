@@ -27,6 +27,7 @@ from collections.abc import Iterable
 
 from auto_mas_core import ExtensionPlugin
 
+from .acquire import AcquireFacade
 from .config import TokenConfig
 from .credentials import TOKEN_ACTIONS, TokenFacade
 from .login import LoginFacade
@@ -49,13 +50,19 @@ class Plugin(ExtensionPlugin):
         "signflow.token.login": "open_login",
         "signflow.token.login.send": "send_login_code",
         "signflow.token.login.submit": "submit_login_code",
+        "signflow.token.login.cancel": "cancel_login",
         "signflow.token.login.account_uid": "supports_account_uid",
         "signflow.token.capabilities": "capabilities",
+        "signflow.token.qr.create": "create_qr_login",
+        "signflow.token.qr.check": "check_qr_login",
+        "signflow.token.qr.save": "save_qr_login",
+        "signflow.token.password.login": "password_login",
     }
 
     def __init__(self, config=None, record=None) -> None:
         super().__init__(config=config, record=record)
         self._tokens = TokenFacade()
+        self._acquire = AcquireFacade()
         # 会话里带着手机号与在途凭据，只能随插件实例存活。
         self._login = LoginFacade(lambda: self.config)
 
@@ -120,3 +127,34 @@ class Plugin(ExtensionPlugin):
         """提交短信验证码，成功后把库街区凭据写回账号组。"""
 
         return await self._login.finish(session_id, code, account_uid)
+
+    async def cancel_login(self, session_id: str) -> None:
+        """用户关闭短信登录窗口：立刻丢弃会话里的手机号与在途凭据。"""
+
+        self._login.cancel(session_id)
+
+    async def create_qr_login(self, provider: str) -> dict[str, object]:
+        """创建扫码登录二维码；由核心插件 API 鉴权后转发。"""
+
+        return await self._acquire.create_qr(provider)
+
+    async def check_qr_login(
+        self, provider: str, ticket: str, device: str = ""
+    ) -> dict[str, object]:
+        """轮询扫码状态；由核心插件 API 鉴权后转发。"""
+
+        return await self._acquire.check_qr(provider, ticket, device)
+
+    async def save_qr_login(
+        self, account_uid: str, provider: str, credential: str
+    ) -> dict[str, object]:
+        """保存扫码得到的凭据；由核心插件 API 鉴权后转发。"""
+
+        return await self._acquire.save_qr(account_uid, provider, credential)
+
+    async def password_login(
+        self, account_uid: str, phone: str, password: str
+    ) -> dict[str, object]:
+        """塔吉多账密换取凭据；由核心插件 API 鉴权后转发。"""
+
+        return await self._acquire.password_login(account_uid, phone, password)

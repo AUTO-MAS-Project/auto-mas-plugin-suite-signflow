@@ -69,6 +69,9 @@ class CommunityAccount:
     # 最近一次签到日期（本地时区的 YYYY-MM-DD）。签到插件据此跳过今日已签的账号，
     # 与宿主 `LastSignDate.strftime("%Y-%m-%d")` 的判据保持同一形态。
     last_signed_on: str = ""
+    # 最近一次自动签到尝试日期（YYYY-MM-DD）；只用于免重复与兜底判断，
+    # 失败时不会写进 last_signed_on。
+    last_attempt_on: str = ""
     # 米游币讨论区签到触发人机验证的日期；当天不再自动重试。
     coin_blocked_on: str = ""
     # 已展开的「平台:游戏」开关；未出现过的键视为开启。
@@ -92,16 +95,23 @@ class CommunityFacade:
     附属插件通过 `requires` 依赖该服务名后再取用。
     """
 
-    __slots__ = ("_note_cache_ttl", "_revision", "_store")
+    __slots__ = ("_note_cache_ttl", "_on_change", "_revision", "_store")
 
     def __init__(
         self,
         note_cache_ttl: Callable[[], float] | None = None,
         store: AccountsStore | None = None,
+        *,
+        on_change: Callable[[], None] | None = None,
     ) -> None:
-        """接收便笺缓存有效期的读取函数与账号存储，两者都可注入便于测试。"""
+        """接收便笺缓存有效期的读取函数与账号存储，两者都可注入便于测试。
+
+        `on_change` 在每次账号或凭据写入后同步调用，供核心插件合并调度工具页
+        快照更新；回调异常不得影响账号读写本身。
+        """
 
         self._note_cache_ttl = note_cache_ttl
+        self._on_change = on_change
         self._store = store if store is not None else AccountsStore()
         self._revision = 0
 
@@ -122,6 +132,12 @@ class CommunityFacade:
 
     def _bump(self) -> None:
         self._revision += 1
+        if self._on_change is not None:
+            try:
+                self._on_change()
+            except Exception:
+                # 快照同步只是展示增强，不能因为回调故障让账号写入失败。
+                pass
 
     def note_cache_ttl(self) -> float:
         """返回便笺缓存有效期（秒），供便笺插件统一按插件配置取用。
@@ -182,6 +198,7 @@ class CommunityFacade:
             device_id=record.miyoushe_device_id,
             device_fp=record.miyoushe_device_fp,
             last_signed_on=record.signed_on(),
+            last_attempt_on=record.attempted_on(),
             # 熔断只对当天有效；隔天自动失效，避免旧的待验证标记一直挂着。
             coin_blocked_on=(
                 record.coin_blocked_on
@@ -251,6 +268,15 @@ class CommunityFacade:
         if record is None:
             return
         self._store.upsert(record.with_signed_on(datetime.now(tz=_UTC8)))
+        self._bump()
+
+    async def mark_attempted(self, account_uid: str) -> None:
+        """记录自动签到今日已尝试；失败时单独保存，不把尝试当完成。"""
+
+        record = self._store.get(account_uid)
+        if record is None:
+            return
+        self._store.upsert(record.with_attempt_on(datetime.now(tz=_UTC8)))
         self._bump()
 
     def mark_coin_blocked(self, account_uid: str, when: str) -> None:

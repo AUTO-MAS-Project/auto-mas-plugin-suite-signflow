@@ -32,6 +32,7 @@
 from __future__ import annotations
 
 import json
+import re
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 
@@ -478,19 +479,55 @@ def _normalize_result(
     """
 
     raw = dict(item) if isinstance(item, dict) else {}
+    account = str(raw.get("account") or account_name)
+    role, role_uid = _split_role_label(account)
     result = {
-        "account": str(raw.get("account") or account_name),
+        "account": account,
         "account_uid": str(raw.get("account_uid") or account_uid),
         "game": str(raw.get("game") or ""),
         "platform": str(raw.get("platform") or ""),
         "status": str(raw.get("status") or "失败"),
         "reward": str(raw.get("reward") or ""),
         "reason": str(raw.get("reason") or ""),
+        # 角色名与角色 UID 独立给前端展示；协议缺失时按「别名/角色名(角色ID)」标签尽力解析。
+        "role": str(raw.get("role") or role),
+        "roleUid": str(raw.get("roleUid") or role_uid),
     }
-    # 可选任务（如米游币）失败不能拉低游戏签到的完成判据，宿主靠这个标记区分。
-    if raw.get("_optional"):
+    # 详情分项（如库街区游戏签到 + 社区任务）原样带给前端，不能压平成一条原因。
+    raw_details = raw.get("details")
+    if isinstance(raw_details, list) and raw_details:
+        result["details"] = [
+            {
+                "kind": "community" if detail.get("kind") == "community" else "game",
+                "status": str(detail.get("status") or "失败"),
+                "reward": str(detail.get("reward") or ""),
+                "reason": str(detail.get("reason") or ""),
+            }
+            for detail in raw_details
+            if isinstance(detail, dict)
+        ]
+    # 可选任务（如米游币）失败不能拉低游戏签到的完成判据，宿主靠这个标记区分；
+    # optional 是对外公开字段，_optional 保留给既有调用方兼容。
+    if raw.get("_optional") or raw.get("optional"):
+        result["optional"] = True
         result["_optional"] = True
     return result
+
+
+def _split_role_label(account: str) -> tuple[str, str]:
+    """从「别名/角色名(角色ID)」形式的展示标签里尽力拆出角色名与角色 UID。
+
+    协议只保证 account 标签给人看，解析失败时返回空串，不造角色信息。
+    """
+
+    text = str(account or "")
+    if "/" not in text:
+        return "", ""
+    tail = text.rsplit("/", 1)[1].strip()
+    match = re.match(r"^(.*?)\((\d+)\)$", tail)
+    if not match:
+        return tail or "", ""
+    return match.group(1).strip(), match.group(2)
 
 
 def _decorate_provider_run(

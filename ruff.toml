@@ -10,6 +10,9 @@ extend-exclude = [
     "build",
     "dist",
     "debug",
+    # 宿主 scripts/plugin_contracts.py 生成的类型契约（api.pyi），
+    # 格式由生成器决定，修改会令 check 报 stale，不参与 lint/format。
+    "**/*.pyi",
 ]
 
 [lint]

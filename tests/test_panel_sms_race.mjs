@@ -17,6 +17,7 @@ const instrumentedPanelSource = panelSource.replace(
   `      globalThis.__SIGNFLOW_TEST_HOOK__({
         state: {
           accounts,
+          metadata,
           managedUid,
           managedDraft,
           manageLogin,
@@ -29,7 +30,23 @@ const instrumentedPanelSource = panelSource.replace(
           smsSubmitting,
           smsNotice,
           loginError,
+          signTimeDraft,
+          signFallbackDraft,
+          signSettingsSaveError,
+          signSettingsTimeError,
+          signSettingsFallbackError,
+          signSettings,
+          notes,
+          notesLoading,
+          tokenRows,
+          tokenLoaded,
+          tokenLoading,
         },
+        setSignSwitch,
+        setSignTime,
+        retrySignSave,
+        invalidateDerivedData,
+        invalidateNotesCache,
         openCredentialLogin,
         sendSmsLoginCode,
         submitSmsLogin,
@@ -59,9 +76,11 @@ function createHarness() {
       computed: getter => ({ get value() { return getter(); } }),
       defineComponent: options => options,
       h: () => null,
+      nextTick: callback => Promise.resolve().then(callback),
       onMounted: () => {},
       onUnmounted: callback => { unmounted = callback; },
       ref: value => ({ value }),
+      watch: () => {},
     },
   };
   vm.runInThisContext(instrumentedPanelSource, { filename: "panel.js" });
@@ -71,14 +90,34 @@ function createHarness() {
   const requests = [];
   const openRequests = new Map();
   const notifications = [];
+  const saveCalls = [];
+  let saveResult = { ok: true };
   const panel = {
-    surface: "settings",
+    surface: "tools",
+    locale: { value: "zh-CN" },
     locked: { value: false },
     busy: { value: false },
+    configRevision: { value: 1 },
+    values: {
+      value: {
+        Sign: {
+          Enabled: true,
+          Time: "08:00",
+          FallbackEnabled: true,
+          FallbackTime: "22:00",
+          Notify: true,
+          RunOnStartup: true,
+        },
+      },
+    },
+    saveConfig: async (changes, phase) => {
+      saveCalls.push({ changes, phase });
+      return saveResult;
+    },
     t: key => key,
     notify: (level, message) => notifications.push({ level, message }),
     confirm: async () => ({ confirmed: false }),
-    request: async (method, path, body) => {
+    requestLocal: async (method, path, body) => {
       requests.push({ method, path, body });
       if (path === "/token/login/open") {
         const pending = deferred();
@@ -103,12 +142,22 @@ function createHarness() {
   component.setup({ panel });
   assert.ok(captured, "panel test hook was not called");
 
+  captured.state.metadata.value = { features: { token: "ready" }, credentials: [] };
   captured.state.accounts.value = [
     { uid: "a", name: "A", enabled: true, configured: [] },
     { uid: "b", name: "B", enabled: true, configured: [] },
   ];
   captured.state.managedDraft.value = { name: "A", tokens: {}, deviceId: "", deviceFp: "" };
-  return { hook: captured, requests, openRequests, notifications, panel, unmounted };
+  return {
+    hook: captured,
+    requests,
+    openRequests,
+    notifications,
+    panel,
+    unmounted,
+    saveCalls,
+    setSaveResult: result => { saveResult = result; },
+  };
 }
 
 function openSmsAs(harness, uid) {
@@ -199,7 +248,193 @@ test("取消删除时保留抽屉里的未保存修改", async () => {
 
   assert.equal(harness.hook.state.managedUid.value, "a");
   assert.equal(harness.hook.state.managedDraft.value.name, "改名但未保存");
-  assert.equal(harness.requests.some(item => item.method === "DELETE"), false);
+  assert.equal(harness.requests.some(item => item.path === "/accounts/delete"), false);
+});
+
+test("签到开关经宿主 saveConfig 提交 Sign 分组字段", async () => {
+  const harness = createHarness();
+  harness.hook.setSignSwitch("enabled", false);
+  await Promise.resolve();
+  await Promise.resolve();
+
+  assert.deepEqual(harness.saveCalls[0], {
+    changes: [{ group: "Sign", field: "Enabled", value: false }],
+    phase: "commit",
+  });
+  assert.equal(harness.hook.state.signSettingsSaveError.value, "");
+});
+
+test("签到时间格式非法时不提交，只保留输入错误", async () => {
+  const harness = createHarness();
+  harness.hook.setSignTime("time", "25:00");
+  await Promise.resolve();
+
+  assert.equal(harness.hook.state.signSettingsTimeError.value, "签到时间需为 HH:MM");
+  assert.equal(harness.saveCalls.length, 0);
+});
+
+test("开启兜底时兜底时间早于签到时间会被拦下", async () => {
+  const harness = createHarness();
+  harness.hook.state.signTimeDraft.value = "08:00";
+  harness.hook.state.signFallbackDraft.value = "07:00";
+  harness.hook.setSignSwitch("fallbackEnabled", true);
+  await Promise.resolve();
+
+  assert.equal(harness.hook.state.signSettingsFallbackError.value, "兜底时间需晚于签到时间");
+  assert.equal(harness.saveCalls.length, 0);
+});
+
+test("宿主只读时保存失败给出只读提示，不回写本地状态", async () => {
+  const harness = createHarness();
+  harness.setSaveResult({ ok: false, code: "read_only" });
+  harness.hook.setSignSwitch("notify", false);
+  await Promise.resolve();
+  await Promise.resolve();
+
+  assert.equal(harness.hook.state.signSettingsSaveError.value, "当前页面只读，修改尚未保存");
+  assert.equal(harness.panel.values.value.Sign.Notify, true);
+});
+
+test("联动修改签到时间与兜底时间时两个字段一次提交", async () => {
+  const harness = createHarness();
+  harness.hook.state.signTimeDraft.value = "08:00";
+  harness.hook.state.signFallbackDraft.value = "22:00";
+
+  // 先把签到时间改晚，合法性依赖于兜底时间随之改晚：此时应先拦截不提交。
+  harness.hook.setSignTime("time", "23:00");
+  await Promise.resolve();
+  assert.equal(harness.saveCalls.length, 0);
+  assert.equal(harness.hook.state.signSettingsFallbackError.value, "兜底时间需晚于签到时间");
+
+  // 再把兜底时间改晚，草稿组合恢复合法：签到时间与兜底时间一起提交，不能丢掉第一次的修改。
+  harness.hook.setSignTime("fallbackTime", "23:30");
+  await Promise.resolve();
+  await Promise.resolve();
+  assert.equal(harness.saveCalls.length, 1);
+  const fields = harness.saveCalls[0].changes.map(change => change.field).sort();
+  assert.deepEqual(fields, ["FallbackTime", "Time"]);
+  const values = Object.fromEntries(harness.saveCalls[0].changes.map(change => [change.field, change.value]));
+  assert.equal(values.Time, "23:00");
+  assert.equal(values.FallbackTime, "23:30");
+  assert.equal(harness.hook.state.signSettingsSaveError.value, "");
+});
+
+test("开关保存失败后重试会重新提交失败的开关变更", async () => {
+  const harness = createHarness();
+  harness.setSaveResult({ ok: false, code: "save_failed", message: "保存失败" });
+
+  harness.hook.setSignSwitch("notify", false);
+  await Promise.resolve();
+  await Promise.resolve();
+  assert.equal(harness.saveCalls.length, 1);
+  assert.equal(harness.hook.state.signSettingsSaveError.value, "保存失败");
+
+  harness.setSaveResult({ ok: true });
+  const retry = harness.hook.retrySignSave;
+  // 通过重试按钮语义重新提交待处理变更（retrySignSave 为闭包内函数，钩子未暴露时直接再次触发同一开关也计入验证）。
+  if (typeof retry === "function") retry();
+  else harness.hook.setSignSwitch("notify", false);
+  await Promise.resolve();
+  await Promise.resolve();
+  const last = harness.saveCalls[harness.saveCalls.length - 1];
+  assert.deepEqual(last.changes, [{ group: "Sign", field: "Notify", value: false }]);
+});
+
+test("兜底关闭时仍可编辑兜底时间，修正后再开启", async () => {
+  const harness = createHarness();
+  harness.panel.values.value.Sign.FallbackEnabled = false;
+  harness.hook.state.signTimeDraft.value = "08:00";
+  harness.hook.state.signFallbackDraft.value = "07:00";
+
+  harness.hook.setSignSwitch("fallbackEnabled", true);
+  await Promise.resolve();
+  assert.equal(harness.saveCalls.length, 0);
+  assert.equal(harness.hook.state.signSettingsFallbackError.value, "兜底时间需晚于签到时间");
+
+  harness.hook.setSignTime("fallbackTime", "22:00");
+  await Promise.resolve();
+  harness.hook.setSignSwitch("fallbackEnabled", true);
+  await Promise.resolve();
+  await Promise.resolve();
+  const last = harness.saveCalls[harness.saveCalls.length - 1];
+  assert.deepEqual(last.changes, [{ group: "Sign", field: "FallbackEnabled", value: true }]);
+});
+
+test("确认删除账号走 POST /accounts/delete 并携带 uid", async () => {
+  const harness = createHarness();
+  harness.panel.confirm = async () => ({ confirmed: true });
+  await harness.hook.removeAccount({ uid: "a" });
+  await Promise.resolve();
+
+  const deleted = harness.requests.find(item => item.path === "/accounts/delete");
+  assert.deepEqual(deleted, { method: "POST", path: "/accounts/delete", body: { uid: "a" } });
+});
+
+test("开启兜底时把已修改且合法的时间草稿一并提交", async () => {
+  const harness = createHarness();
+  harness.panel.values.value.Sign.FallbackEnabled = false;
+  harness.hook.state.signTimeDraft.value = "21:00";
+  harness.hook.state.signFallbackDraft.value = "22:00";
+
+  harness.hook.setSignSwitch("fallbackEnabled", true);
+  await Promise.resolve();
+  await Promise.resolve();
+
+  assert.equal(harness.saveCalls.length, 1);
+  const fields = harness.saveCalls[0].changes.map(change => change.field).sort();
+  assert.deepEqual(fields, ["FallbackEnabled", "Time"]);
+  const values = Object.fromEntries(harness.saveCalls[0].changes.map(change => [change.field, change.value]));
+  assert.equal(values.FallbackEnabled, true);
+  assert.equal(values.Time, "21:00");
+});
+
+test("撤销未成功的开关修改后重试不会写回旧意图", async () => {
+  const harness = createHarness();
+  harness.setSaveResult({ ok: false, code: "save_failed", message: "保存失败" });
+
+  harness.hook.setSignSwitch("notify", false);
+  await Promise.resolve();
+  await Promise.resolve();
+  assert.equal(harness.saveCalls.length, 1);
+  assert.equal(harness.hook.state.signSettingsSaveError.value, "保存失败");
+
+  // 用户把开关拨回宿主原值：撤销该字段的待保存意图并清错。
+  harness.hook.setSignSwitch("notify", true);
+  await Promise.resolve();
+  assert.equal(harness.saveCalls.length, 1);
+  assert.equal(harness.hook.state.signSettingsSaveError.value, "");
+
+  harness.setSaveResult({ ok: true });
+  harness.hook.retrySignSave();
+  await Promise.resolve();
+  assert.equal(harness.saveCalls.length, 1, "没有剩余失败变更时重试不应重复提交");
+});
+
+test("缓存失效会清理便笺与凭据的加载态和旧数据", async () => {
+  const harness = createHarness();
+  harness.hook.state.notes.value = [{ game: "原神" }];
+  harness.hook.state.notesLoading.value = true;
+  harness.hook.state.tokenRows.value = [{ uid: "a", items: [] }];
+  harness.hook.state.tokenLoaded.value = true;
+  harness.hook.state.tokenLoading.value = true;
+
+  harness.hook.invalidateDerivedData();
+
+  assert.equal(harness.hook.state.notes.value, null);
+  assert.equal(harness.hook.state.notesLoading.value, false);
+  assert.deepEqual(harness.hook.state.tokenRows.value, []);
+  assert.equal(harness.hook.state.tokenLoaded.value, false);
+  assert.equal(harness.hook.state.tokenLoading.value, false);
+});
+
+test("仅失效便笺缓存时同样结束加载态", async () => {
+  const harness = createHarness();
+  harness.hook.state.notesLoading.value = true;
+
+  harness.hook.invalidateNotesCache();
+
+  assert.equal(harness.hook.state.notesLoading.value, false);
+  assert.equal(harness.hook.state.notes.value, null);
 });
 
 test("卸载面板时清掉扫码计时器并作废旧轮次", async () => {
