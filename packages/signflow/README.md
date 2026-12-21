@@ -16,6 +16,8 @@ SignFlow 是 AUTO-MAS 的游戏社区核心插件。它把账号、平台协议�
 | 服务名 | 内容 |
 | --- | --- |
 | `signflow.community` | 账号与凭据门面（平台字段清单以本体内置注册表为准） |
+| `signflow.skland.roles` | 异步返回明日方舟角色的账号组标识、游戏 UID 和昵称 |
+| `signflow.skland.progression` | 按账号组标识和游戏 UID 异步查询已绑定角色的干员练度及采集时间，凭据由核心插件管理 |
 | `signflow.sign` | 签到执行入口 `run_sign_in(force)`，供工具页触发器与宿主接线调用 |
 | `signflow.notes` | 由日常便笺附属插件提供（自带采集、缓存与串行锁），核心插件代发 `POST /api/plugin/signflow/notes/query` |
 | `signflow.cookie` | 可选 Cookie 获取插件提供；装上后「填入凭证」弹窗对应凭据旁显示「获取 Cookie」按钮 |

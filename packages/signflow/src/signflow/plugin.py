@@ -31,6 +31,7 @@ from auto_mas_core import ToolDecl, ToolPlugin, config_manager
 
 from .accounts import CommunityFacade
 from .api import SignFlowRoutes, SignInBusy
+from .arknights import ArknightsService
 from .config import (
     SignFields,
     SignFlowConfig,
@@ -108,6 +109,8 @@ class Plugin(SignFlowRoutes, ToolPlugin):
     provides_services = {
         "signflow.community": "community",
         "signflow.community.writable": "write_lock_reason",
+        "signflow.skland.roles": "skland_roles",
+        "signflow.skland.progression": "skland_progression",
         "signflow.sign": "run_sign_in",
     }
 
@@ -146,6 +149,7 @@ class Plugin(SignFlowRoutes, ToolPlugin):
             # 账号与凭据的每次写入都合并触发一次工具页快照更新。
             on_change=self._request_snapshot_sync,
         )
+        self._arknights = ArknightsService(self._facade)
         self._sign = SignFacade(
             self._facade,
             # 设置页已移除「签到米游币」开关，米游币签到固定启用。
@@ -225,6 +229,25 @@ class Plugin(SignFlowRoutes, ToolPlugin):
         """
 
         return self._facade
+
+    async def skland_roles(self) -> list[dict[str, str]]:
+        """列出已绑定的明日方舟角色，只提供账号组标识、游戏 UID 和昵称。"""
+
+        return await self._arknights.roles()
+
+    async def skland_progression(
+        self,
+        account_uid: str,
+        game_uid: str,
+        *,
+        force: bool = False,
+        fallback_to_cached: bool = False,
+    ) -> tuple[dict[str, object], int] | None:
+        """返回指定角色的干员练度及采集时间，执行前强刷默认不回退。"""
+
+        return await self._arknights.progression(
+            account_uid, game_uid, force=force, fallback_to_cached=fallback_to_cached
+        )
 
     def _today_report_results(self) -> list[dict[str, object]]:
         """只取今天的最近一轮结果；报告缺失或过期时返回空列表。"""
