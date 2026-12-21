@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "signflow-token"
-version = "0.1.1"
+version = "0.1.2"
 description = "通过扫码、短信或账密获取各游戏社区 Token，凭据仅保存在本机。"
 readme = "README.md"
 requires-python = ">=3.12,<3.13"

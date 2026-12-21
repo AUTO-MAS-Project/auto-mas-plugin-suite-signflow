@@ -2,7 +2,7 @@
 # provider: signflow
 # package: signflow
 # class: Plugin (signflow.plugin)
-# services: 3
+# services: 5
 
 from typing import Any, Literal, Protocol, overload
 from .accounts import CommunityFacade
@@ -22,6 +22,16 @@ class SignflowSignCall(Protocol):
         "执行一轮社区签到。\n\n本插件持有账号与签到编排，页面、调度与外部调用都经这个方法触发；\n结果列表由调用方决定落盘与展示形式。`wait` 只给定时触发用：排队等\n手头那轮跑完，而不是把当天这次机会直接让掉。`retry_failed` 只给兜底\n补跑使用：忽略今日已尝试标记，跳过已完成或仅剩人工处理的平台，只重跑\n存在可重试必做失败的账号。\n\n同一插件的签到轮次由 `_run_lock` 串行化；兜底在拿到锁后才重新计算补跑\n计划并读取最新日报，期间手动轮已完成时直接静默结束，不再用旧日报覆盖\n新结果，也不发送重复通知。"
         ...
 
+class SignflowSklandProgressionCall(Protocol):
+    async def __call__(self, account_uid: str, game_uid: str, *, force: bool = False, fallback_to_cached: bool = False) -> tuple[dict[str, object], int] | None:
+        "返回指定角色的干员练度及采集时间，执行前强刷默认不回退。"
+        ...
+
+class SignflowSklandRolesCall(Protocol):
+    async def __call__(self) -> list[dict[str, str]]:
+        "列出已绑定的明日方舟角色，只提供账号组标识、游戏 UID 和昵称。"
+        ...
+
 class SignflowServices(Protocol):
     @overload
     def require(self, name: Literal['signflow.community'], /) -> SignflowCommunityCall: ...
@@ -29,3 +39,7 @@ class SignflowServices(Protocol):
     def require(self, name: Literal['signflow.community.writable'], /) -> SignflowCommunityWritableCall: ...
     @overload
     def require(self, name: Literal['signflow.sign'], /) -> SignflowSignCall: ...
+    @overload
+    def require(self, name: Literal['signflow.skland.progression'], /) -> SignflowSklandProgressionCall: ...
+    @overload
+    def require(self, name: Literal['signflow.skland.roles'], /) -> SignflowSklandRolesCall: ...

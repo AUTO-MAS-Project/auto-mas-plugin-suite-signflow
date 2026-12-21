@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "signflow"
-version = "0.1.1"
+version = "0.1.2"
 description = "SignFlow 游戏社区核心插件：账号、平台协议与社区数据门面"
 readme = "README.md"
 requires-python = ">=3.12,<3.13"

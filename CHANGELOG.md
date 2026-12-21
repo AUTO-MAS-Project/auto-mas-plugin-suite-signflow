@@ -3,6 +3,10 @@
 本仓库遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，
 版本号遵循 [Semantic Versioning](https://semver.org/lang/zh-CN/)。
 
+## [0.1.2] - 2026-12-21
+
+- 支持 MAA 从 SignFlow 获取明日方舟角色和干员练度，无需再次登录森空岛。
+
 ## [0.1.1] - 2026-12-21
 
 - 四包绑定 dev6，附属插件通过社区服务调用平台能力。保留旧配置读取，统一小写下划线字段。
