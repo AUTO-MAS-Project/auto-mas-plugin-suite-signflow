@@ -260,9 +260,17 @@ class TokenFacade:
             item for item in community.token_fields() if account.tokens.get(item)
         ]
         requested = list(fields) if fields else configured
-        targets = [item for item in requested if account.tokens.get(item)]
+        targets = [
+            item
+            for item in dict.fromkeys(requested)
+            if account.tokens.get(item) and "refresh" in TOKEN_ACTIONS.get(item, ())
+        ]
         if not targets:
-            raise ValueError("该账号还没有可刷新的凭据")
+            raise ValueError(
+                "该账号的凭据暂不支持自动刷新"
+                if configured
+                else "该账号还没有可刷新的凭据"
+            )
 
         platforms = dict(community.platforms())
         proxy = community.proxy()

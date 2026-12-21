@@ -40,6 +40,8 @@ from auto_mas_core.utils import get_logger
 from fastapi import HTTPException, Request
 from pydantic import BaseModel, Field, ValidationError
 
+from .clock import local_today
+
 __all__ = ["SignFlowRoutes", "require_host_ui", "require_unlocked"]
 
 logger = get_logger("SignFlow 社区 API")
@@ -717,6 +719,26 @@ def _account_out(account) -> AccountOut:
 
 
 # ──────────────── 本机工具页路由 ────────────────
+
+
+def _empty_sign_message(plugin: Any, force: bool) -> str:
+    """空轮次不覆盖上一轮报告，也不把空结果当作成功。"""
+    facade, reason = _community_facade(plugin)
+    if facade is None:
+        return f"未执行签到：{reason}"
+    accounts = facade.accounts()
+    if not accounts:
+        return "请先添加社区账号并填写凭据"
+    enabled = [account for account in accounts if account.enabled]
+    if not enabled:
+        return "全部社区账号均已停用"
+    configured = [account for account in enabled if any(account.tokens.values())]
+    if not configured:
+        return "已启用的账号均未填写凭据"
+    today = local_today()
+    if not force and all(a.last_signed_on == today for a in configured):
+        return "今日已全部签到，如需重试请使用强制签到"
+    return "本轮没有产生签到结果，请检查游戏开关、凭据和最近签到记录"
 
 
 class SignFlowRoutes:
@@ -1397,6 +1419,10 @@ class SignFlowRoutes:
 
         try:
             results = await service(force=payload.force)
+            if not results:
+                return SignRunOut(
+                    message=_empty_sign_message(self, payload.force), results=[]
+                )
         except ValueError as error:
             return SignRunOut(code=400, status="error", message=str(error))
         except Exception:
