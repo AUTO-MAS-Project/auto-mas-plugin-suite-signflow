@@ -2,7 +2,7 @@
  * 所有社区信息都收进工具页的 SignFlow 标签页，页面按模块切换（签到结果 / 社区账号 / 日常便笺 / 抽卡记录 / 凭据维护 / 签到设置），不再把所有内容拉长在一条里；
  * 这里不打包宿主 Vue 与 Ant Design Vue，只用 globalThis.__AUTO_MAS_HOST__ 提供的运行时（vue / antd / icons）；
  * 所有网络请求都走 panel.requestLocal（本机工具面板凭据由宿主签发），避免插件自己记一套宿主地址；
- * 签到计划直接读写宿主工具配置的 Sign 分组（panel.values / panel.saveConfig），走宿主统一保存队列。 */
+ * 签到计划直接读写宿主工具配置的 sign 分组（panel.values / panel.saveConfig），走宿主统一保存队列。 */
 globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
   const host = globalThis.__AUTO_MAS_HOST__ || {};
   const { vue } = host;
@@ -58,29 +58,29 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
     return error && error.message ? error.message : String(error || "");
   }
 
-  // 面板字段与宿主工具配置 Sign 分组字段的映射（PascalCase 由 ToolEntry 契约决定）。
+  // 面板字段与宿主工具配置 sign 分组字段的映射。
   const SIGN_FIELDS = {
-    enabled: "Enabled",
-    time: "Time",
-    fallbackEnabled: "FallbackEnabled",
-    fallbackTime: "FallbackTime",
-    notify: "Notify",
-    runOnStartup: "RunOnStartup",
+    enabled: "enabled",
+    time: "time",
+    fallbackEnabled: "fallback_enabled",
+    fallbackTime: "fallback_time",
+    notify: "notify",
+    runOnStartup: "run_on_startup",
   };
 
-  // 与宿主 SignFields.Time / FallbackTime 的 pattern 保持一致，避免浏览器接受非 ASCII 数字。
+  // 与宿主 SignFields.time / fallback_time 的 pattern 保持一致，避免浏览器接受非 ASCII 数字。
   const SIGN_TIME_PATTERN = /^([01][0-9]|2[0-3]):[0-5][0-9]$/;
 
   function signSettingsOf(panel) {
-    const sign = panel?.values?.value?.Sign;
+    const sign = panel?.values?.value?.sign;
     if (!sign || typeof sign !== "object") return null;
     return {
-      enabled: Boolean(sign.Enabled),
-      time: String(sign.Time ?? ""),
-      fallbackEnabled: Boolean(sign.FallbackEnabled),
-      fallbackTime: String(sign.FallbackTime ?? ""),
-      notify: Boolean(sign.Notify),
-      runOnStartup: Boolean(sign.RunOnStartup),
+      enabled: Boolean(sign.enabled),
+      time: String(sign.time ?? ""),
+      fallbackEnabled: Boolean(sign.fallback_enabled),
+      fallbackTime: String(sign.fallback_time ?? ""),
+      notify: Boolean(sign.notify),
+      runOnStartup: Boolean(sign.run_on_startup),
     };
   }
 
@@ -389,7 +389,7 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
         // 新提交成功后会统一清理失败字段（见 dropPendingSignChanges）。
         const fields = new Set(signFailedFields.value);
         for (const change of changes) {
-          if (change.group !== "Sign") continue;
+          if (change.group !== "sign") continue;
           const superseded = signPendingChanges.value.some(pending => pending.field === change.field && pending.value !== change.value);
           if (!superseded) fields.add(change.field);
         }
@@ -405,12 +405,12 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
       }
 
       function pendingMatchesHost(change, settings) {
-        if (!settings || change.group !== "Sign") return false;
+        if (!settings || change.group !== "sign") return false;
         const entry = Object.entries(SIGN_FIELDS).find(([, hostField]) => hostField === change.field);
         return Boolean(entry) && settings[entry[0]] === change.value;
       }
 
-      // 签到计划由宿主工具配置的 Sign 分组统一保存：面板只把字段变化交给
+      // 签到计划由宿主工具配置的 sign 分组统一保存：面板只把字段变化交给
       // panel.saveConfig，走宿主保存队列；不在面板里另存影子配置，仅用轻量串行链
       // 保证同字段连续修改按顺序提交（否则旧回读会覆盖新草稿）。失败时保留未成功
       // 的变更集合，重试按钮会把四个开关与两个时间一并重新提交。
@@ -473,19 +473,19 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
         signSettingsSaveError.value = "";
         if (settings[field] === Boolean(value)) {
           // 用户撤销了尚未成功的开关修改：清掉该字段的旧 pending，避免重试把旧意图写回。
-          signPendingChanges.value = signPendingChanges.value.filter(change => !(change.group === "Sign" && change.field === hostField));
+          signPendingChanges.value = signPendingChanges.value.filter(change => !(change.group === "sign" && change.field === hostField));
           signFailedFields.value = signFailedFields.value.filter(field => field !== hostField);
           return;
         }
-        const changes = [{ group: "Sign", field: hostField, value: Boolean(value) }];
+        const changes = [{ group: "sign", field: hostField, value: Boolean(value) }];
         if (field === "fallbackEnabled" && value) {
           // 开启兜底时把已改好、通过校验的时间草稿一并提交，避免只保存开关导致组合非法。
           const check = validateSignDraft({ ...settings, fallbackEnabled: true }, { enablingFallback: true });
           if (check.timeValid && check.time !== settings.time) {
-            changes.push({ group: "Sign", field: "Time", value: check.time });
+            changes.push({ group: "sign", field: "time", value: check.time });
           }
           if (check.fallbackValid && check.fallbackTime !== settings.fallbackTime) {
-            changes.push({ group: "Sign", field: "FallbackTime", value: check.fallbackTime });
+            changes.push({ group: "sign", field: "fallback_time", value: check.fallbackTime });
           }
         }
         void commitSignChanges(changes);
@@ -504,17 +504,20 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
         const push = (name, hostField, valid) => {
           if (!valid) return;
           const draftValue = name === "time" ? check.time : check.fallbackTime;
-          const hasConflictPending = signPendingChanges.value.some(change => change.group === "Sign" && change.field === hostField && change.value !== draftValue);
+          // 原生 time 输入的 input 和 change 可能连续提交同一个值。
+          const pending = signPendingChanges.value.find(change => change.group === "sign" && change.field === hostField);
+          if (pending && pending.value === draftValue && !signFailedFields.value.includes(hostField)) return;
+          const hasConflictPending = pending && pending.value !== draftValue;
           if (draftValue === settings[name] && !hasConflictPending) {
             // 草稿回到宿主值且没有冲突的在途修改：撤销该字段的 pending/failed，避免重试写回旧意图。
-            signPendingChanges.value = signPendingChanges.value.filter(change => !(change.group === "Sign" && change.field === hostField));
+            signPendingChanges.value = signPendingChanges.value.filter(change => !(change.group === "sign" && change.field === hostField));
             signFailedFields.value = signFailedFields.value.filter(field => field !== hostField);
             return;
           }
           // 旧保存仍在途时快速改回原值（如 08:00→09:00→08:00），仍需提交一次覆盖旧回读。
           signFailedFields.value = signFailedFields.value.filter(field => field !== hostField);
           if (!changes.some(change => change.field === hostField)) {
-            changes.push({ group: "Sign", field: hostField, value: draftValue });
+            changes.push({ group: "sign", field: hostField, value: draftValue });
           }
         };
         if (field === "time") {
@@ -522,16 +525,16 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
           // 兜底开启时，兜底时间草稿必须合法且晚于签到时间，避免保存中间态；
           // 兜底关闭时非法兜底草稿不拦截主签到时间（SF-R2-07）。
           if (settings.fallbackEnabled && (!check.fallbackValid || check.fallbackTime <= check.time)) return;
-          push("time", "Time", check.timeValid);
-          if (check.fallbackValid) push("fallbackTime", "FallbackTime", check.fallbackValid);
+          push("time", "time", check.timeValid);
+          if (check.fallbackValid) push("fallbackTime", "fallback_time", check.fallbackValid);
         } else {
           if (!check.fallbackValid) return;
           if (settings.fallbackEnabled && check.timeValid && check.fallbackTime <= check.time) {
             signSettingsFallbackError.value = t(props.panel, "panel.settings.fallbackAfterSign", "兜底时间需晚于签到时间");
             return;
           }
-          push("fallbackTime", "FallbackTime", check.fallbackValid);
-          if (check.timeValid) push("time", "Time", check.timeValid);
+          push("fallbackTime", "fallback_time", check.fallbackValid);
+          if (check.timeValid) push("time", "time", check.timeValid);
         }
         if (!changes.length) return;
         void commitSignChanges(changes);
@@ -544,10 +547,10 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
         signSettingsTimeError.value = check.timeError;
         signSettingsFallbackError.value = check.fallbackError;
         if (!check.valid) return;
-        const pendingFallback = signPendingChanges.value.find(change => change.group === "Sign" && change.field === "FallbackEnabled");
+        const pendingFallback = signPendingChanges.value.find(change => change.group === "sign" && change.field === "fallback_enabled");
         const desiredFallback = pendingFallback ? Boolean(pendingFallback.value) : Boolean(settings.fallbackEnabled);
-        const pendingTime = signPendingChanges.value.find(change => change.group === "Sign" && change.field === "Time");
-        const pendingFallbackTime = signPendingChanges.value.find(change => change.group === "Sign" && change.field === "FallbackTime");
+        const pendingTime = signPendingChanges.value.find(change => change.group === "sign" && change.field === "time");
+        const pendingFallbackTime = signPendingChanges.value.find(change => change.group === "sign" && change.field === "fallback_time");
         const desiredTime = check.timeValid ? check.time : (pendingTime ? String(pendingTime.value) : settings.time);
         const desiredFallbackTime = check.fallbackValid ? check.fallbackTime : (pendingFallbackTime ? String(pendingFallbackTime.value) : settings.fallbackTime);
         // 重试开启兜底时，按「重试后的最终组合」校验；非法时间组合不得提交。
@@ -568,14 +571,14 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
           const hostValue = entry ? settings[entry[0]] : undefined;
           // 只重试仍与宿主值不同的字段：用户撤销后残留的 pending 不再提交；时间以最新草稿为准。
           if (value === hostValue) return;
-          changes.push({ group: "Sign", field: hostField, value });
+          changes.push({ group: "sign", field: hostField, value });
         };
         for (const pending of signPendingChanges.value) {
-          if (pending.field === "Time" || pending.field === "FallbackTime") continue;
+          if (pending.field === "time" || pending.field === "fallback_time") continue;
           push(pending.field, pending.value);
         }
-        if (desiredTime !== settings.time) push("Time", desiredTime);
-        if (desiredFallbackTime !== settings.fallbackTime) push("FallbackTime", desiredFallbackTime);
+        if (desiredTime !== settings.time) push("time", desiredTime);
+        if (desiredFallbackTime !== settings.fallbackTime) push("fallback_time", desiredFallbackTime);
         if (!changes.length) {
           signPendingChanges.value = [];
           signFailedFields.value = [];
@@ -600,8 +603,8 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
           const timeChanged = next[0] !== previous[0];
           const fallbackChanged = next[1] !== previous[1];
           // 旧保存的回读到达时，若草稿已比回读值更新（用户又改了值）或有在途修改，不要覆盖新草稿。
-          const pendingTime = signPendingChanges.value.some(change => change.group === "Sign" && change.field === "Time");
-          const pendingFallback = signPendingChanges.value.some(change => change.group === "Sign" && change.field === "FallbackTime");
+          const pendingTime = signPendingChanges.value.some(change => change.group === "sign" && change.field === "time");
+          const pendingFallback = signPendingChanges.value.some(change => change.group === "sign" && change.field === "fallback_time");
           if (timeChanged) {
             if (!pendingTime && (signTimeDraft.value === previous[0] || signTimeDraft.value === next[0])) {
               signTimeDraft.value = settings.time;

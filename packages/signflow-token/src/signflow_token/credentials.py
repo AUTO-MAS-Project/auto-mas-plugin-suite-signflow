@@ -36,6 +36,9 @@ from typing import Any
 __all__ = ["TokenFacade"]
 
 
+from .community import capabilities as _capabilities
+
+
 def _community() -> Any:
     """取核心插件的账号门面实例。
 
@@ -55,13 +58,12 @@ def _validators() -> dict[str, Callable[[str], object]]:
     宿主将来新增平台时这里不会抛 KeyError，状态页仍能把凭据列为已配置。
     """
 
-    from signflow.protocols import (
-        cloud_genshin,
-        kuro,
-        miyoushe,
-        skland,
-        taygedo,
-    )
+    api = _capabilities()
+    cloud_genshin = api.cloud_genshin
+    kuro = api.kuro
+    miyoushe = api.miyoushe
+    skland = api.skland
+    taygedo = api.taygedo
 
     return {
         "森空岛": skland.validate_skland_credential,
@@ -139,8 +141,8 @@ def _item(platform: str, field: str, raw: str) -> dict[str, object]:
 async def _refresh_skland(raw: str, proxy: str | None) -> str:
     """用宿主实现刷新森空岛凭据：只换 token，cred 与 userId 不变。"""
 
-    from signflow.http import create_community_client
-    from signflow.protocols import skland
+    create_community_client = _capabilities().create_community_client
+    skland = _capabilities().skland
 
     credential = skland.parse_skland_credential(raw)
     device_id = await skland.get_cached_device_id(proxy)
@@ -154,7 +156,7 @@ async def _refresh_skland(raw: str, proxy: str | None) -> str:
 async def _refresh_taygedo(raw: str, proxy: str | None) -> str:
     """用宿主实现刷新塔吉多凭据；refreshToken 成对轮换由宿主保证。"""
 
-    from signflow.protocols import taygedo
+    taygedo = _capabilities().taygedo
 
     updated = await taygedo.refresh_taygedo_credential(raw, proxy=proxy)
     return taygedo.serialize_taygedo_credential(updated)
@@ -163,7 +165,7 @@ async def _refresh_taygedo(raw: str, proxy: str | None) -> str:
 async def _refresh_miyoushe(raw: str, proxy: str | None) -> str:
     """用 stoken 派生新的 cookie_token，再合并回原 Cookie 串。"""
 
-    from signflow.protocols import miyoushe
+    miyoushe = _capabilities().miyoushe
 
     session = miyoushe.prepare_miyoushe_session(raw)
     stoken = str(
@@ -249,7 +251,7 @@ class TokenFacade:
     ) -> dict[str, object]:
         """刷新指定账号的凭据并写回；单个平台失败不影响其他平台。"""
 
-        from signflow.accounts import CredentialConflict
+        CredentialConflict = _capabilities().credential_conflict
 
         community = _community()
         account = community.account(account_uid)
@@ -260,9 +262,17 @@ class TokenFacade:
             item for item in community.token_fields() if account.tokens.get(item)
         ]
         requested = list(fields) if fields else configured
-        targets = [item for item in requested if account.tokens.get(item)]
+        targets = [
+            item
+            for item in dict.fromkeys(requested)
+            if account.tokens.get(item) and "refresh" in TOKEN_ACTIONS.get(item, ())
+        ]
         if not targets:
-            raise ValueError("该账号还没有可刷新的凭据")
+            raise ValueError(
+                "该账号的凭据暂不支持自动刷新"
+                if configured
+                else "该账号还没有可刷新的凭据"
+            )
 
         platforms = dict(community.platforms())
         proxy = community.proxy()

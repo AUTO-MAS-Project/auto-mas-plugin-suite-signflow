@@ -533,11 +533,7 @@ def _login_api_error(
     data: Mapping[str, object],
 ) -> ValueError:
     # 不带响应正文，防止上游错误内容回显用户身份或认证数据。
-    message = str(data.get("msg") or data.get("message") or "请求失败").strip()
-    code = data.get("code", "unknown")
-    return ValueError(
-        f"{endpoint}失败（HTTP {response.status_code}，code={code}）：{message}"
-    )
+    return ValueError(f"{endpoint}失败（HTTP {response.status_code}）")
 
 
 async def refresh_taygedo_credential(

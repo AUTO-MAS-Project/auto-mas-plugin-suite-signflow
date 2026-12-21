@@ -37,7 +37,13 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from uuid import uuid4
 
-from .accounts_store import TOKEN_FIELDS, AccountRecord, AccountsStore
+from .accounts_store import (
+    TOKEN_ATTRS,
+    TOKEN_FIELDS,
+    AccountRecord,
+    AccountsStore,
+    plain,
+)
 from .games import effective_switches, normalise_switches
 
 __all__ = ["CommunityAccount", "CommunityFacade", "CredentialConflict"]
@@ -46,8 +52,10 @@ __all__ = ["CommunityAccount", "CommunityFacade", "CredentialConflict"]
 _UTC8 = timezone(timedelta(hours=8))
 
 
-class CredentialConflict(RuntimeError):
-    """刷新结果已过期：账号里的凭据在刷新期间被用户改过或清空。"""
+class CredentialConflict(ValueError):
+    """请求期间凭据已发生变化。"""
+
+    status = 409
 
 
 @dataclass(frozen=True)
@@ -153,6 +161,13 @@ class CommunityFacade:
         except Exception:
             return 240.0
 
+    @property
+    def capabilities(self):
+        """通过 signflow.community 提供平台操作，不暴露内部模块或账号存储。"""
+        from .capabilities import platform_capabilities
+
+        return platform_capabilities()
+
     def token_fields(self) -> tuple[str, ...]:
         """返回宿主登记的全部凭据字段名，顺序与平台注册表一致。"""
 
@@ -195,8 +210,8 @@ class CommunityFacade:
             name=record.name,
             enabled=record.enabled,
             tokens={name: record.token(name) for name in fields},
-            device_id=record.miyoushe_device_id,
-            device_fp=record.miyoushe_device_fp,
+            device_id=plain(record.miyoushe_device_id),
+            device_fp=plain(record.miyoushe_device_fp),
             last_signed_on=record.signed_on(),
             last_attempt_on=record.attempted_on(),
             # 熔断只对当天有效；隔天自动失效，避免旧的待验证标记一直挂着。
@@ -346,7 +361,7 @@ class CommunityFacade:
         for field_name, value in (tokens or {}).items():
             if field_name not in TOKEN_FIELDS:
                 raise ValueError(f"未知凭据字段：{field_name}")
-            payload[field_name] = str(value)
+            payload[TOKEN_ATTRS[field_name]] = str(value)
         updated = AccountRecord.model_validate(payload)
         self._store.upsert(updated)
         self._bump()

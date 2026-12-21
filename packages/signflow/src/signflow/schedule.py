@@ -361,7 +361,8 @@ class SignScheduler:
 
         try:
             await Notify.send_global(
-                NotifyPayload(title="游戏社区签到", text=format_report(results))
+                NotifyPayload(title="游戏社区签到", text=format_report(results)),
+                include_system=True,
             )
         except Exception as error:  # noqa: BLE001 - 通知是旁路
             logger.warning(f"游戏社区签到通知发送失败：{error}")

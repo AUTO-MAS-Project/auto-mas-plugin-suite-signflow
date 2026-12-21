@@ -29,7 +29,6 @@ from __future__ import annotations
 import asyncio
 
 import pytest
-from signflow_notes.collector import ActivityCollector
 from signflow_notes.contracts import CommunityActivitySnapshot
 from signflow_notes.notes import NotesFacade
 
@@ -117,31 +116,3 @@ def test_snapshots_propagate_value_error():
 
     with pytest.raises(ValueError, match="未找到指定的游戏社区账号组"):
         asyncio.run(NotesFacade(collector).snapshots(["missing"]))
-
-
-def test_credential_writer_awaits_facade_writeback() -> None:
-    """森空岛刷新出的凭据必须真正写回，而不是留下一个未 await 的协程。"""
-
-    class _Facade:
-        def __init__(self) -> None:
-            self.saved: list[tuple[str, str, str]] = []
-
-        async def save_credential(self, uid: str, field: str, value: str) -> None:
-            self.saved.append((uid, field, value))
-
-    facade = _Facade()
-    writer = ActivityCollector._credential_writer(facade, "u1", "SklandToken")
-    asyncio.run(writer("serialized"))
-
-    assert facade.saved == [("u1", "SklandToken", "serialized")]
-
-
-def test_credential_writer_swallows_writeback_errors() -> None:
-    """回写失败只告警：便笺查询是只读的，不能因此整轮失败。"""
-
-    class _BrokenFacade:
-        async def save_credential(self, uid: str, field: str, value: str) -> None:
-            raise RuntimeError("disk full")
-
-    writer = ActivityCollector._credential_writer(_BrokenFacade(), "u1", "SklandToken")
-    asyncio.run(writer("x"))

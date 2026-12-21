@@ -27,7 +27,7 @@
 请求和重复通知。
 
 本模块只在第一次启用时搬一次：插件设置里已经改动过的字段保留用户选择，
-其余字段沿用宿主旧值。搬完写 `Handoff.SwitchesApplied`，停用再启用不会
+其余字段沿用宿主旧值。搬完写 `handoff.switches_applied`，停用再启用不会
 再把用户后来的选择覆盖回去。
 """
 
@@ -109,20 +109,23 @@ def host_handoff_payload(host: object, current: SignFields | None) -> dict[str, 
     explicit = getattr(current, "model_fields_set", set())
 
     sign: dict[str, object] = {}
-    if "Enabled" not in explicit and current.Enabled == defaults.Enabled:
-        sign["Enabled"] = bool(_host_value(host, "Enabled", default=True))
-    if "Notify" not in explicit and current.Notify == defaults.Notify:
-        sign["Notify"] = bool(
+    if "enabled" not in explicit and current.enabled == defaults.enabled:
+        sign["enabled"] = bool(_host_value(host, "Enabled", default=True))
+    if "notify" not in explicit and current.notify == defaults.notify:
+        sign["notify"] = bool(
             _host_value(host, "NotifyEnabled", "Notify", default=True)
         )
-    # RunOnStartup 的默认值在本版由关闭改为开启。旧配置只要显式保存过该字段，
+    # run_on_startup 的默认值在本版由关闭改为开启。旧配置只要显式保存过该字段，
     # 即使值恰好等于新默认（True）也算用户选择，不能被旧宿主的 False 覆盖。
-    if "RunOnStartup" not in explicit and current.RunOnStartup == defaults.RunOnStartup:
-        sign["RunOnStartup"] = bool(_host_value(host, "RunOnStartup", default=True))
+    if (
+        "run_on_startup" not in explicit
+        and current.run_on_startup == defaults.run_on_startup
+    ):
+        sign["run_on_startup"] = bool(_host_value(host, "RunOnStartup", default=True))
 
     return {
-        "Sign": sign,
-        "Handoff": {"SwitchesApplied": True},
+        "sign": sign,
+        "handoff": {"switches_applied": True},
     }
 
 
@@ -140,15 +143,15 @@ async def apply_host_handoff(
     if plugin_config is None:
         return HandoffResult(HANDOFF_SKIPPED)
 
-    handoff = getattr(plugin_config, "Handoff", None)
-    if handoff is not None and bool(getattr(handoff, "SwitchesApplied", False)):
+    handoff = getattr(plugin_config, "handoff", None)
+    if handoff is not None and bool(getattr(handoff, "switches_applied", False)):
         return HandoffResult(HANDOFF_SKIPPED)
 
     host = _host_sign_settings(config)
     if host is None:
         return HandoffResult(HANDOFF_SKIPPED)
 
-    payload = host_handoff_payload(host, getattr(plugin_config, "Sign", None))
+    payload = host_handoff_payload(host, getattr(plugin_config, "sign", None))
     try:
         await plugin_config.update(  # type: ignore[attr-defined]
             type(plugin_config).model_validate(payload),

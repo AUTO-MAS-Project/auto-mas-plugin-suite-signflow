@@ -53,7 +53,7 @@ def test_store_roundtrip_encrypts_tokens(tmp_path):
     assert loaded[0].token("KuroToken") == ""
 
 
-def test_store_skips_bad_records_and_keeps_good_ones(tmp_path):
+def test_store_refuses_to_overwrite_partial_corruption(tmp_path):
     path = tmp_path / "accounts.json"
     path.write_text(
         json.dumps(
@@ -69,16 +69,18 @@ def test_store_skips_bad_records_and_keeps_good_ones(tmp_path):
         encoding="utf-8",
     )
 
-    loaded = AccountsStore(path).load()
-    assert [item.uid for item in loaded] == ["good"]
-    assert loaded[0].token("SklandToken") == "plain"
+    before = path.read_bytes()
+    with pytest.raises(ValueError, match="损坏"):
+        AccountsStore(path).upsert(_record())
+    assert path.read_bytes() == before
 
 
 def test_store_backs_up_corrupt_file(tmp_path):
     path = tmp_path / "accounts.json"
     path.write_text("{ broken", encoding="utf-8")
 
-    assert AccountsStore(path).load() == []
+    with pytest.raises(ValueError, match="损坏"):
+        AccountsStore(path).load()
     backups = list(tmp_path.glob("accounts.json.broken-*"))
     assert len(backups) == 1
 

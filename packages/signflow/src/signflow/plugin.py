@@ -30,7 +30,7 @@ from types import SimpleNamespace
 from auto_mas_core import ToolDecl, ToolPlugin, config_manager
 
 from .accounts import CommunityFacade
-from .api import SignFlowRoutes
+from .api import SignFlowRoutes, SignInBusy
 from .config import (
     SignFields,
     SignFlowConfig,
@@ -93,8 +93,8 @@ class Plugin(SignFlowRoutes, ToolPlugin):
     插件以工具插件身份接入宿主：工具箱里一个 SignFlow 页签（页签标题带状态
     TAG），所有社区信息与操作都收进工具页的单页工作台，不提供插件设置页或
     独立的整页界面。签到计划（自动签到开关、签到时间与兜底设置）放在工具
-    配置的 `Sign` 分组，由宿主工具页表单与工作台共同读写；插件配置里的
-    `Sign` 分组只作停用清空工具配置时的恢复镜像。工具页写接口由
+    配置的 `sign` 分组，由宿主工具页表单与工作台共同读写；插件配置里的
+    `sign` 分组只作停用清空工具配置时的恢复镜像。工具页写接口由
     `SignFlowRoutes` 以 `@plugin_route(..., local_tool=True)` 声明，统一
     经受宿主网关校验，不再自建动态路由。
     """
@@ -160,23 +160,23 @@ class Plugin(SignFlowRoutes, ToolPlugin):
         # 工具配置实例是否已就绪并完成首次播种；播种前以插件配置镜像为准，
         # 避免宿主刚建出的默认工具配置在同步前盖掉用户关掉的自动签到。
         self._sign_entry_seeded = False
-        # 工具配置 Sign 分组的信号接收器（普通闭包，需强引用防止被回收）。
+        # 工具配置 sign 分组的信号接收器（普通闭包，需强引用防止被回收）。
         self._sign_signal_receiver = None
 
     def _sign_fields_source(self) -> SignFields | None:
         """取签到计划设置的当前真源。
 
         首次播种完成前以插件配置镜像为准（宿主刚创建的工具配置还是默认值）；
-        播种完成后以工具配置 `Sign` 分组为准，工具配置暂时缺失或未锁定时再
+        播种完成后以工具配置 `sign` 分组为准，工具配置暂时缺失或未锁定时再
         退回插件配置镜像。测试替身没有工具配置实例时也直接读镜像。
         """
 
         if getattr(self, "_sign_entry_seeded", False):
             entry = self._tool_entry()
             if entry is not None:
-                return entry.Sign
+                return entry.sign
         config = getattr(self, "config", None)
-        settings = getattr(config, "Sign", None) if config is not None else None
+        settings = getattr(config, "sign", None) if config is not None else None
         return settings if isinstance(settings, SignFields) else None
 
     def sign_settings(self) -> SimpleNamespace:
@@ -192,17 +192,17 @@ class Plugin(SignFlowRoutes, ToolPlugin):
                 fallback_enabled=False,
                 fallback_time="22:00",
             )
-        fallback_time = str(settings.FallbackTime)
-        fallback_enabled = bool(settings.FallbackEnabled)
-        if not fallback_after_sign(settings.Time, fallback_time):
+        fallback_time = str(settings.fallback_time)
+        fallback_enabled = bool(settings.fallback_enabled)
+        if not fallback_after_sign(settings.time, fallback_time):
             # 旧配置或手工改坏的组合（兜底不晚于主签到）按关闭处理，
             # 与调度器保持一致；工作台读取到的也是这个有效值。
             fallback_enabled = False
         return SimpleNamespace(
-            enabled=bool(settings.Enabled),
-            time=str(settings.Time),
-            notify=bool(settings.Notify),
-            run_on_startup=bool(settings.RunOnStartup),
+            enabled=bool(settings.enabled),
+            time=str(settings.time),
+            notify=bool(settings.notify),
+            run_on_startup=bool(settings.run_on_startup),
             fallback_enabled=fallback_enabled,
             fallback_time=fallback_time,
         )
@@ -214,8 +214,8 @@ class Plugin(SignFlowRoutes, ToolPlugin):
         移除该项，核心仍按配置值经门面转交，保证旧配置可兼容读取。
         """
 
-        cache = getattr(self.config, "Cache", None)
-        return float(getattr(cache, "ActivityTtlSeconds", 240))
+        cache = getattr(self.config, "cache", None)
+        return float(getattr(cache, "activity_ttl_seconds", 240))
 
     def community(self) -> CommunityFacade:
         """返回社区账号与凭据门面，供附属插件取用。
@@ -372,7 +372,7 @@ class Plugin(SignFlowRoutes, ToolPlugin):
                 await run_lock.acquire()
             else:
                 if run_lock.locked():
-                    raise ValueError("游戏社区签到正在执行，请稍后重试")
+                    raise SignInBusy("游戏社区签到正在执行，请稍后重试")
                 await run_lock.acquire()
             try:
                 sign_kwargs: dict[str, object] = {}
@@ -424,7 +424,7 @@ class Plugin(SignFlowRoutes, ToolPlugin):
         from auto_mas_core.host.utils import get_logger
 
         logger = get_logger("游戏社区")
-        # 重新启用时宿主会新建默认工具配置：重置播种标记，并先订阅 Sign 分组
+        # 重新启用时宿主会新建默认工具配置：重置播种标记，并先订阅 sign 分组
         # 的变更信号，用户在工具页改完设置就能立刻叫醒调度器与同步循环。
         self._sign_entry_seeded = False
         self._connect_sign_signal()
@@ -443,7 +443,7 @@ class Plugin(SignFlowRoutes, ToolPlugin):
             logger.info(f"已从宿主配置迁移 {migration.count} 个社区账号")
         if migration.error:
             logger.warning(f"社区账号迁移未完全成功：{migration.error}")
-        if not handoff.failed:
+        if not handoff.failed and not migration.failed:
             self._scheduler.start()
         if self._snapshot_task is None or self._snapshot_task.done():
             self._snapshot_task = asyncio.get_running_loop().create_task(
@@ -628,7 +628,7 @@ class Plugin(SignFlowRoutes, ToolPlugin):
         return report if isinstance(report, dict) else None
 
     def _snapshot_values(self) -> dict[str, object] | None:
-        """按当前账号与最近报告计算快照字段；签到计划由工具配置 Sign 分组提供。"""
+        """按当前账号与最近报告计算快照字段；签到计划由工具配置 sign 分组提供。"""
 
         facade = getattr(self, "_facade", None)
         if facade is None:
@@ -637,31 +637,31 @@ class Plugin(SignFlowRoutes, ToolPlugin):
         today = local_today()
         enabled = [item for item in accounts if item.enabled]
         values: dict[str, object] = {
-            "Date": today,
-            "Accounts": len(accounts),
-            "EnabledAccounts": len(enabled),
-            "SignedToday": sum(1 for item in enabled if item.last_signed_on == today),
-            "LastRun": "",
-            "LastDate": "",
-            "LastSuccessful": 0,
-            "LastAlready": 0,
-            "LastSkipped": 0,
-            "LastFailed": 0,
-            "LastPending": 0,
+            "date": today,
+            "accounts": len(accounts),
+            "enabled_accounts": len(enabled),
+            "signed_today": sum(1 for item in enabled if item.last_signed_on == today),
+            "last_run": "",
+            "last_date": "",
+            "last_successful": 0,
+            "last_already": 0,
+            "last_skipped": 0,
+            "last_failed": 0,
+            "last_pending": 0,
         }
         report = self._load_report()
         if report is not None:
             finished_at = str(report.get("finished_at") or "")
-            values["LastRun"] = _display_time(finished_at)
-            values["LastDate"] = finished_at[:10]
+            values["last_run"] = _display_time(finished_at)
+            values["last_date"] = finished_at[:10]
             successful, already, skipped, pending, failed = _report_counts(
                 report.get("results")
             )
-            values["LastSuccessful"] = successful
-            values["LastAlready"] = already
-            values["LastSkipped"] = skipped
-            values["LastPending"] = pending
-            values["LastFailed"] = failed
+            values["last_successful"] = successful
+            values["last_already"] = already
+            values["last_skipped"] = skipped
+            values["last_pending"] = pending
+            values["last_failed"] = failed
         return values
 
     async def _sync_tool_snapshot(self) -> bool:
@@ -685,9 +685,9 @@ class Plugin(SignFlowRoutes, ToolPlugin):
                 values = self._snapshot_values()
                 if values is None:
                     return False
-                if entry.Snapshot.model_dump() == values:
+                if entry.snapshot.model_dump() == values:
                     return True
-                cold = SignFlowTool(Snapshot=SnapshotFields(**values))
+                cold = SignFlowTool(snapshot=SnapshotFields(**values))
                 await entry.update(cold, check_visibility=False)
                 if self._tool_entry() is not entry:
                     # 事务期间实例被替换：本次写入落在旧实例上，返回 False 重试。
@@ -705,7 +705,7 @@ class Plugin(SignFlowRoutes, ToolPlugin):
         """取插件配置里的签到计划镜像；未注入或类型不符时返回 None。"""
 
         config = getattr(self, "config", None)
-        settings = getattr(config, "Sign", None) if config is not None else None
+        settings = getattr(config, "sign", None) if config is not None else None
         return settings if isinstance(settings, SignFields) else None
 
     def _on_sign_settings_changed(self, sender: object, event: object) -> None:
@@ -722,7 +722,7 @@ class Plugin(SignFlowRoutes, ToolPlugin):
         self._request_snapshot_sync()
 
     def _connect_sign_signal(self) -> None:
-        """订阅工具配置 Sign 分组的运行期变更；重复调用幂等。
+        """订阅工具配置 sign 分组的运行期变更；重复调用幂等。
 
         宿主信号以弱引用注册接收者，普通闭包可以附加过滤包装；用实例属性
         强引用接收器，避免闭包在订阅后被回收。测试替身没有宿主配置环境时
@@ -737,7 +737,7 @@ class Plugin(SignFlowRoutes, ToolPlugin):
             plugin._on_sign_settings_changed(sender, event)
 
         try:
-            SignFlowTool.connect(receiver, phase="runtime", group="Sign")
+            SignFlowTool.connect(receiver, phase="runtime", group="sign")
         except Exception as error:  # noqa: BLE001 - 宿主未就绪时不影响启用
             from auto_mas_core.host.utils import get_logger
 
@@ -755,7 +755,7 @@ class Plugin(SignFlowRoutes, ToolPlugin):
         if receiver is None:
             return
         try:
-            SignFlowTool.disconnect(receiver, phase="runtime", group="Sign")
+            SignFlowTool.disconnect(receiver, phase="runtime", group="sign")
         except Exception as error:  # noqa: BLE001 - 收尾失败不阻断停用
             from auto_mas_core.host.utils import get_logger
 
@@ -764,9 +764,9 @@ class Plugin(SignFlowRoutes, ToolPlugin):
             )
 
     async def _sync_sign_settings(self) -> bool:
-        """在工具配置 Sign 分组与插件配置镜像之间同步签到计划。
+        """在工具配置 sign 分组与插件配置镜像之间同步签到计划。
 
-        工具配置的 `Sign` 是用户编辑的唯一入口，插件配置的 `Sign` 只是停用
+        工具配置的 `sign` 是用户编辑的唯一入口，插件配置的 `sign` 只是停用
         清空工具配置后的恢复镜像：首次拿到工具配置实例时，若它仍是默认值而
         镜像里存着用户改过的计划，就从镜像播种；之后每次同步把工具配置的值
         写回镜像。工具配置缺失或被锁定返回 False 让循环稍后重试；插件配置被
@@ -780,28 +780,28 @@ class Plugin(SignFlowRoutes, ToolPlugin):
                     return False
                 if getattr(entry, "is_locked", False):
                     return False
-                current = sign_fields_values(entry.Sign)
+                current = sign_fields_values(entry.sign)
                 mirror = self._mirror_sign_fields()
                 if not getattr(self, "_sign_entry_seeded", False):
                     if (
                         mirror is not None
-                        and is_default_sign_fields(entry.Sign)
+                        and is_default_sign_fields(entry.sign)
                         and not is_default_sign_fields(mirror)
                     ):
                         cold = SignFlowTool(
-                            Sign=SignFields(**sign_fields_values(mirror))
+                            sign=SignFields(**sign_fields_values(mirror))
                         )
                         await entry.update(cold, check_visibility=False)
                         if self._tool_entry() is not entry:
                             return False
-                        current = sign_fields_values(entry.Sign)
+                        current = sign_fields_values(entry.sign)
                     self._sign_entry_seeded = True
                 config = getattr(self, "config", None)
                 if isinstance(config, SignFlowConfig) and not getattr(
                     config, "is_locked", False
                 ):
                     if mirror is None or sign_fields_values(mirror) != current:
-                        cold_config = SignFlowConfig.model_validate({"Sign": current})
+                        cold_config = SignFlowConfig.model_validate({"sign": current})
                         await config.update(cold_config, check_visibility=False)
         except asyncio.CancelledError:
             raise

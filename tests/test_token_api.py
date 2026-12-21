@@ -280,7 +280,9 @@ async def save_token_qr(payload: TokenQrSaveIn):
 
 async def password_token_login(payload: TokenPasswordLoginIn):
     return await call_route(
-        _routes(), "password_token_login", body=payload.model_dump()
+        _routes(),
+        "password_token_login",
+        body={**payload.model_dump(), "password": payload.password.get_secret_value()},
     )
 
 

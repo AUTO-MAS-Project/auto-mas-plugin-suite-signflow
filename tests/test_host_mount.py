@@ -7,6 +7,7 @@
 
 from __future__ import annotations
 
+import inspect
 import json
 from pathlib import Path
 
@@ -44,7 +45,18 @@ def _require_v2_panel_support(tmp_path: Path) -> None:
         ),
         encoding="utf-8",
     )
-    probed = MountedFrontend.load(package, "probe", None, None, CallGate(), tool=True)
+    probed = MountedFrontend.load(
+        package,
+        "probe",
+        None,
+        None,
+        CallGate(),
+        **(
+            {"tool": True}
+            if "tool" in inspect.signature(MountedFrontend.load).parameters
+            else {}
+        ),
+    )
 
     assert probed is not None
     assert "workbench" not in probed.pages
@@ -78,7 +90,16 @@ def test_panel_css_stays_inside_host_plugin_root() -> None:
 def test_manifest_loads_without_diagnostics(tmp_path: Path) -> None:
     _require_v2_panel_support(tmp_path)
     mounted = MountedFrontend.load(
-        _package_dir(), "signflow", None, None, CallGate(), tool=True
+        _package_dir(),
+        "signflow",
+        None,
+        None,
+        CallGate(),
+        **(
+            {"tool": True}
+            if "tool" in inspect.signature(MountedFrontend.load).parameters
+            else {}
+        ),
     )
 
     assert mounted is not None
@@ -99,7 +120,16 @@ def test_page_served_at_canonical_url(tmp_path: Path) -> None:
     from starlette.requests import Request
 
     mounted = MountedFrontend.load(
-        _package_dir(), "signflow", None, None, CallGate(), tool=True
+        _package_dir(),
+        "signflow",
+        None,
+        None,
+        CallGate(),
+        **(
+            {"tool": True}
+            if "tool" in inspect.signature(MountedFrontend.load).parameters
+            else {}
+        ),
     )
     prefix = "/api/plugin/signflow"
     revision = mounted.revision

@@ -100,13 +100,13 @@ function createHarness() {
     configRevision: { value: 1 },
     values: {
       value: {
-        Sign: {
-          Enabled: true,
-          Time: "08:00",
-          FallbackEnabled: true,
-          FallbackTime: "22:00",
-          Notify: true,
-          RunOnStartup: true,
+        sign: {
+          enabled: true,
+          time: "08:00",
+          fallback_enabled: true,
+          fallback_time: "22:00",
+          notify: true,
+          run_on_startup: true,
         },
       },
     },
@@ -251,14 +251,14 @@ test("取消删除时保留抽屉里的未保存修改", async () => {
   assert.equal(harness.requests.some(item => item.path === "/accounts/delete"), false);
 });
 
-test("签到开关经宿主 saveConfig 提交 Sign 分组字段", async () => {
+test("签到开关经宿主 saveConfig 提交 sign 分组字段", async () => {
   const harness = createHarness();
   harness.hook.setSignSwitch("enabled", false);
   await Promise.resolve();
   await Promise.resolve();
 
   assert.deepEqual(harness.saveCalls[0], {
-    changes: [{ group: "Sign", field: "Enabled", value: false }],
+    changes: [{ group: "sign", field: "enabled", value: false }],
     phase: "commit",
   });
   assert.equal(harness.hook.state.signSettingsSaveError.value, "");
@@ -292,7 +292,7 @@ test("宿主只读时保存失败给出只读提示，不回写本地状态", as
   await Promise.resolve();
 
   assert.equal(harness.hook.state.signSettingsSaveError.value, "当前页面只读，修改尚未保存");
-  assert.equal(harness.panel.values.value.Sign.Notify, true);
+  assert.equal(harness.panel.values.value.sign.notify, true);
 });
 
 test("联动修改签到时间与兜底时间时两个字段一次提交", async () => {
@@ -312,10 +312,10 @@ test("联动修改签到时间与兜底时间时两个字段一次提交", async
   await Promise.resolve();
   assert.equal(harness.saveCalls.length, 1);
   const fields = harness.saveCalls[0].changes.map(change => change.field).sort();
-  assert.deepEqual(fields, ["FallbackTime", "Time"]);
+  assert.deepEqual(fields, ["fallback_time", "time"]);
   const values = Object.fromEntries(harness.saveCalls[0].changes.map(change => [change.field, change.value]));
-  assert.equal(values.Time, "23:00");
-  assert.equal(values.FallbackTime, "23:30");
+  assert.equal(values.time, "23:00");
+  assert.equal(values.fallback_time, "23:30");
   assert.equal(harness.hook.state.signSettingsSaveError.value, "");
 });
 
@@ -337,12 +337,12 @@ test("开关保存失败后重试会重新提交失败的开关变更", async ()
   await Promise.resolve();
   await Promise.resolve();
   const last = harness.saveCalls[harness.saveCalls.length - 1];
-  assert.deepEqual(last.changes, [{ group: "Sign", field: "Notify", value: false }]);
+  assert.deepEqual(last.changes, [{ group: "sign", field: "notify", value: false }]);
 });
 
 test("兜底关闭时仍可编辑兜底时间，修正后再开启", async () => {
   const harness = createHarness();
-  harness.panel.values.value.Sign.FallbackEnabled = false;
+  harness.panel.values.value.sign.fallback_enabled = false;
   harness.hook.state.signTimeDraft.value = "08:00";
   harness.hook.state.signFallbackDraft.value = "07:00";
 
@@ -357,7 +357,7 @@ test("兜底关闭时仍可编辑兜底时间，修正后再开启", async () =>
   await Promise.resolve();
   await Promise.resolve();
   const last = harness.saveCalls[harness.saveCalls.length - 1];
-  assert.deepEqual(last.changes, [{ group: "Sign", field: "FallbackEnabled", value: true }]);
+  assert.deepEqual(last.changes, [{ group: "sign", field: "fallback_enabled", value: true }]);
 });
 
 test("确认删除账号走 POST /accounts/delete 并携带 uid", async () => {
@@ -372,7 +372,7 @@ test("确认删除账号走 POST /accounts/delete 并携带 uid", async () => {
 
 test("开启兜底时把已修改且合法的时间草稿一并提交", async () => {
   const harness = createHarness();
-  harness.panel.values.value.Sign.FallbackEnabled = false;
+  harness.panel.values.value.sign.fallback_enabled = false;
   harness.hook.state.signTimeDraft.value = "21:00";
   harness.hook.state.signFallbackDraft.value = "22:00";
 
@@ -382,10 +382,10 @@ test("开启兜底时把已修改且合法的时间草稿一并提交", async ()
 
   assert.equal(harness.saveCalls.length, 1);
   const fields = harness.saveCalls[0].changes.map(change => change.field).sort();
-  assert.deepEqual(fields, ["FallbackEnabled", "Time"]);
+  assert.deepEqual(fields, ["fallback_enabled", "time"]);
   const values = Object.fromEntries(harness.saveCalls[0].changes.map(change => [change.field, change.value]));
-  assert.equal(values.FallbackEnabled, true);
-  assert.equal(values.Time, "21:00");
+  assert.equal(values.fallback_enabled, true);
+  assert.equal(values.time, "21:00");
 });
 
 test("撤销未成功的开关修改后重试不会写回旧意图", async () => {

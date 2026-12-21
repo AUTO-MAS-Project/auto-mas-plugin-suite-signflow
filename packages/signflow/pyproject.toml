@@ -11,8 +11,8 @@ requires-python = ">=3.12,<3.13"
 license = "AGPL-3.0-or-later"
 authors = [{ name = "AUTO-MAS Team" }]
 keywords = ["auto-mas-plugin", "auto-mas-id:signflow"]
-# Panel API 2 自 5.10.0b2 起提供；5.10.0b1 没有 app.plugin.frontend。
-dependencies = ["auto-mas-core>=5.10.0b2,<6"]
+# 使用 dev6 的 Panel API 2，排除旧版宿主。
+dependencies = ["auto-mas-core==5.10.0b2.dev6"]
 
 [project.urls]
 Homepage = "https://github.com/AUTO-MAS-Project/auto-mas-plugin-suite-signflow"

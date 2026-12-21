@@ -62,6 +62,7 @@ class _Session:
     phone: str = field(repr=False)
     device: str = field(repr=False)
     distinct: str = field(repr=False)
+    expected: str = field(default="", repr=False)
     sent: bool = False
     busy: bool = False
     attempts: int = 0
@@ -83,14 +84,18 @@ def _kuro_field(community: Any) -> str:
     return community.token_field("库街区")
 
 
-async def _persist(account_uid: str, field_name: str, credential: str) -> None:
+async def _persist(
+    account_uid: str, field_name: str, credential: str, *, expected: str
+) -> None:
     """把登录结果写回账号库。
 
     与 ``credentials._persist`` 同因：宿主配置不再是凭据真源，必须走核心
     插件的 ``save_credential``，否则登录成功也只在内存里生效。
     """
 
-    await _community().save_credential(account_uid, field_name, credential)
+    await _community().save_credential(
+        account_uid, field_name, credential, expected=expected
+    )
 
 
 class SessionExpired(ValueError):
@@ -126,7 +131,8 @@ class LoginFacade:
 
         from .captcha import KURO_CAPTCHA_ID
 
-        if _community().account(account_uid) is None:
+        account = _community().account(account_uid)
+        if account is None:
             raise ValueError("请选择一个已保存的社区账号")
         value = str(phone or "").strip()
         if not _PHONE.fullmatch(value):
@@ -138,6 +144,7 @@ class LoginFacade:
         session = _Session(
             account_uid=str(account_uid),
             phone=value,
+            expected=account.tokens.get("KuroToken", ""),
             device=secrets.token_hex(20),
             distinct=secrets.token_hex(16),
         )
@@ -318,7 +325,12 @@ class LoginFacade:
             self._require(session_id)
             field_name = _kuro_field(_community())
             # 写盘失败时保留短时正式凭据：重试保存不会再消费一次短信码。
-            await _persist(session.account_uid, field_name, session.credential)
+            await _persist(
+                session.account_uid,
+                field_name,
+                session.credential,
+                expected=session.expected,
+            )
             account_uid = session.account_uid
         finally:
             session.busy = False

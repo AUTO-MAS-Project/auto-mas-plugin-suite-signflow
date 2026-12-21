@@ -79,8 +79,8 @@ def test_reads_yaml_snapshot_without_decrypting_ciphertext(tmp_path: Path) -> No
     assert records["uid-1"].name == "主账号"
     assert records["uid-1"].last_signed_on == "2026-11-30T08:00:00+08:00"
     # 快照里的密文原样接管，避免二次加密
-    assert records["uid-1"].SklandToken.ciphertext() == "DPAPI:AAAA"
-    assert records["uid-1"].KuroToken.plaintext() == "plain-kuro"
+    assert records["uid-1"].skland_token.ciphertext() == "DPAPI:AAAA"
+    assert records["uid-1"].kuro_token.plaintext() == "plain-kuro"
     assert records["uid-2"].enabled is False
     assert migration_marker(store).exists()
 
@@ -213,8 +213,12 @@ def test_persisted_count_mismatch_is_write_failed(
     monkeypatch.setattr(AccountsStore, "save", partial_save)
     result = migrate_host_accounts(store, config=_config(config_dir))
     assert result.status == MIGRATION_WRITE_FAILED
-    assert "数量不一致" in result.error
+    assert "回读不一致" in result.error
     assert not migration_marker(store).exists()
+    assert not store.path.exists()
+    monkeypatch.undo()
+    assert migrate_host_accounts(store, config=_config(config_dir)).count == 2
+    assert "device-1" not in store.path.read_text(encoding="utf-8")
 
 
 def test_existing_accounts_read_failure_is_read_failed(
