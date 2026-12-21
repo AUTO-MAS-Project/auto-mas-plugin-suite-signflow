@@ -25,7 +25,13 @@ from __future__ import annotations
 from types import SimpleNamespace
 
 from signflow.config import SignFields, SignFlowConfig
-from signflow.handoff import apply_host_handoff, host_handoff_payload
+from signflow.handoff import (
+    HANDOFF_APPLIED,
+    HANDOFF_FAILED,
+    HANDOFF_SKIPPED,
+    apply_host_handoff,
+    host_handoff_payload,
+)
 
 
 def _host(
@@ -68,18 +74,41 @@ def test_defaults_follow_host_switches() -> None:
 def test_user_changed_switch_is_not_overwritten() -> None:
     """插件里已经改过的字段保留用户选择，只补尚未改动的字段。"""
 
-    current = SignFields(Enabled=True, Notify=False, RunOnStartup=False)
+    # 显式传入的字段视为用户已选择；Enabled 未显式改过才继承宿主 False。
+    current = SignFields(Notify=False, RunOnStartup=False)
     payload = host_handoff_payload(
         _host(enabled=False, notify=True, run_on_startup=True),
         current,
     )
 
-    # Enabled 与默认值相同，沿用宿主 False；Notify 已由用户关闭，保持 False；
-    # RunOnStartup 与默认值相同，沿用宿主 True。
     assert payload["Sign"] == {
         "Enabled": False,
-        "RunOnStartup": True,
     }
+
+
+def test_explicit_true_run_on_startup_is_not_treated_as_default() -> None:
+    """旧配置显式保存过 RunOnStartup=True 时，不能因新默认也是 True 就被宿主覆盖。"""
+
+    # 构造时显式传入，模拟旧配置里确实保存过这个字段（model_fields_set 含它）。
+    current = SignFields(RunOnStartup=True)
+    payload = host_handoff_payload(
+        _host(enabled=True, notify=True, run_on_startup=False),
+        current,
+    )
+
+    assert "RunOnStartup" not in payload["Sign"]
+
+
+def test_explicit_true_switches_are_not_treated_as_default() -> None:
+    """显式保存过 Enabled=True / Notify=True 时，即使等于默认值也不能被宿主覆盖。"""
+
+    current = SignFields(Enabled=True, Notify=True)
+    payload = host_handoff_payload(
+        _host(enabled=False, notify=False, run_on_startup=False),
+        current,
+    )
+
+    assert payload["Sign"] == {"RunOnStartup": False}
 
 
 def test_custom_time_does_not_block_switch_handoff() -> None:
@@ -114,18 +143,16 @@ def test_apply_handoff_marks_only_once() -> None:
     plugin = SimpleNamespace(config=_FakeConfig())
 
     async def scenario() -> None:
-        assert (
-            await apply_host_handoff(
-                plugin, config=_host_config(enabled=False, notify=False)
-            )
-            is True
+        first = await apply_host_handoff(
+            plugin, config=_host_config(enabled=False, notify=False)
         )
-        assert (
-            await apply_host_handoff(
-                plugin, config=_host_config(enabled=True, notify=True)
-            )
-            is False
+        assert first.status == HANDOFF_APPLIED
+        assert first.applied is True
+        second = await apply_host_handoff(
+            plugin, config=_host_config(enabled=True, notify=True)
         )
+        assert second.status == HANDOFF_SKIPPED
+        assert second.applied is False
 
     asyncio.run(scenario())
 
@@ -133,3 +160,39 @@ def test_apply_handoff_marks_only_once() -> None:
     assert plugin.config.Sign.Enabled is False
     assert plugin.config.Sign.Notify is False
     assert plugin.config.Handoff.SwitchesApplied is True
+
+
+def test_apply_handoff_failure_is_reported_and_unmarked() -> None:
+    """配置更新失败时返回失败摘要、不写标记，启用流程据此暂停自动调度。"""
+
+    import asyncio
+
+    class _FailingConfig(SignFlowConfig):
+        async def update(self, patch, *, check_visibility=True):
+            raise RuntimeError("config update rejected")
+
+    plugin = SimpleNamespace(config=_FailingConfig())
+
+    result = asyncio.run(
+        apply_host_handoff(plugin, config=_host_config(enabled=False, notify=False))
+    )
+
+    assert result.status == HANDOFF_FAILED
+    assert result.applied is False
+    assert result.failed is True
+    assert "RuntimeError" in result.error
+    assert "config update rejected" in result.error
+    assert plugin.config.Handoff.SwitchesApplied is False
+
+
+def test_apply_handoff_without_plugin_config_is_skipped() -> None:
+    import asyncio
+
+    result = asyncio.run(
+        apply_host_handoff(
+            SimpleNamespace(config=None),
+            config=_host_config(enabled=False, notify=False),
+        )
+    )
+    assert result.status == HANDOFF_SKIPPED
+    assert result.error == ""

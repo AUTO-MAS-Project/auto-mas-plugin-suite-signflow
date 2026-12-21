@@ -90,6 +90,9 @@ class AccountRecord(BaseModel):
     enabled: bool = True
     # ISO 8601 字符串，带时区；空串等价于「从未签到」。
     last_signed_on: str = ""
+    # 最近一次自动签到尝试的 ISO 8601 时间；失败时不再写入 last_signed_on，
+    # 仅用它保证普通自动轮每天最多尝试一次，并让兜底区分「尝试过」与「已完成」。
+    last_attempt_on: str = ""
     miyoushe_device_id: str = ""
     miyoushe_device_fp: str = ""
     # 米游币讨论区签到触发人机验证的日期（YYYY-MM-DD）。当天只记录一次并停止
@@ -137,6 +140,23 @@ class AccountRecord(BaseModel):
 
         payload = self.model_dump()
         payload["last_signed_on"] = when.isoformat()
+        return type(self).model_validate(payload)
+
+    def attempted_on(self) -> str:
+        """返回最近一次自动签到尝试日期（YYYY-MM-DD），解析失败时为空串。"""
+
+        if not self.last_attempt_on:
+            return ""
+        try:
+            return datetime.fromisoformat(self.last_attempt_on).strftime("%Y-%m-%d")
+        except ValueError:
+            return ""
+
+    def with_attempt_on(self, when: datetime) -> "AccountRecord":
+        """返回最近尝试时间换成 `when` 的新记录。"""
+
+        payload = self.model_dump()
+        payload["last_attempt_on"] = when.isoformat()
         return type(self).model_validate(payload)
 
 

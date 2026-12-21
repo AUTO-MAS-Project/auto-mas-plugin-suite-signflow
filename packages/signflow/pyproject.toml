@@ -24,4 +24,4 @@ Changelog = "https://github.com/AUTO-MAS-Project/auto-mas-plugin-suite-signflow/
 where = ["src"]
 
 [tool.setuptools.package-data]
-signflow = ["py.typed", "i18n/*.json", "ui/*"]
+signflow = ["py.typed", "i18n/*.json", "ui/**/*", "api.pyi", "services.json"]

@@ -1,0 +1,25 @@
+{
+  "schema": "auto-mas.plugin-services/v1",
+  "provider": {
+    "id": "signflow_notes",
+    "package": "signflow_notes",
+    "import": "signflow_notes",
+    "class": "Plugin",
+    "module": "signflow_notes.plugin"
+  },
+  "services": [
+    {
+      "service": "signflow.notes",
+      "method": "query_notes",
+      "protocol": "SignflowNotesCall",
+      "async": true,
+      "overload": false,
+      "signature": [
+        "async def __call__(self, account_ids: Iterable[str] | None = None) -> tuple[dict[str, object], ...]: ..."
+      ],
+      "line": 68,
+      "doc": "按账号组查询日常便笺，由核心插件对外代发。\n\n暴露成协程而不是「返回门面再调用」：宿主 `CallGate` 只包住服务方法\n本身，只有这样插件停用时才会等到在途查询真正结束。"
+    }
+  ],
+  "warnings": []
+}

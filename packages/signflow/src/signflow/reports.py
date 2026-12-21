@@ -26,10 +26,13 @@ from __future__ import annotations
 import json
 import logging
 import os
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 logger = logging.getLogger("signflow.reports")
+
+# 与签到业务日一致：记录时间固定按 UTC+8 输出，工具页按同一天判断失败/待验证。
+_UTC8 = timezone(timedelta(hours=8))
 
 
 class ReportStore:
@@ -68,7 +71,7 @@ class ReportStore:
         """写入本轮结果，返回落盘内容供接口直接回传。"""
 
         payload: dict[str, object] = {
-            "finished_at": datetime.now().isoformat(timespec="seconds"),
+            "finished_at": datetime.now(tz=_UTC8).isoformat(timespec="seconds"),
             "results": results,
         }
         path = self.path

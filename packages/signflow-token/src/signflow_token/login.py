@@ -51,7 +51,7 @@ YUNMA_TIMEOUT = 30.0
 _PHONE = re.compile("1[3-9][0-9]{9}")
 _CODE = re.compile("[0-9]{6}")
 
-__all__ = ["LoginFacade"]
+__all__ = ["LoginFacade", "SessionExpired"]
 
 
 @dataclass
@@ -91,6 +91,16 @@ async def _persist(account_uid: str, field_name: str, credential: str) -> None:
     """
 
     await _community().save_credential(account_uid, field_name, credential)
+
+
+class SessionExpired(ValueError):
+    """会话不存在或已过期。
+
+    API 层据此给出稳定的失效标识，面板收到后作废本地会话，下一次发送
+    重新开会话，而不是一直复用已经过期的会话号。
+    """
+
+    code = "session_expired"
 
 
 class LoginFacade:
@@ -156,7 +166,7 @@ class LoginFacade:
     def _require(self, session_id: str) -> _Session:
         session = self._sessions.get(str(session_id))
         if session is None:
-            raise ValueError("短信登录已过期，请重新开始")
+            raise SessionExpired("短信登录已过期，请重新开始")
         return session
 
     def _check_interval(self, phone: str) -> str:
@@ -174,10 +184,10 @@ class LoginFacade:
         self._cooldowns[key] = time.monotonic() + SMS_INTERVAL
 
     def _captcha_settings(self) -> tuple[str, str]:
-        """返回（验证方式，云码密钥）。配置缺失时按人工验证处理。"""
+        """返回（验证方式，云码密钥）。配置缺失时按默认的自动验证处理。"""
 
         captcha = getattr(self._config(), "Captcha", None)
-        mode = str(getattr(captcha, "Mode", "manual") or "manual")
+        mode = str(getattr(captcha, "Mode", "yunma") or "yunma")
         token = str(getattr(captcha, "YunmaToken", "") or "")
         return mode, token
 
@@ -201,12 +211,16 @@ class LoginFacade:
         """发短信；automatic=True 时先自己过一遍极验。"""
 
         session = self._require(session_id)
+        if session.busy:
+            raise ValueError("登录请求正在执行，请稍候")
         if not automatic:
             return await self._deliver(session_id, session, verification)
 
         mode, token = self._captcha_settings()
         if mode != "yunma":
-            # 没配云码就直接让调用方走人工，不要返回假成功。
+            # 没配云码就直接让调用方走人工，不要返回假成功；但先查冷却，
+            # 免得用户白做一次人工验证才被告知 60 秒内不能再发。
+            self._check_interval(session.phone)
             return {"sent": False, "message": "请完成人工验证"}
 
         # 自动验证要跑几秒，这里只查不占配额，配额留给真正发短信的那一刻。
@@ -287,21 +301,27 @@ class LoginFacade:
         if session.attempts >= MAX_ATTEMPTS and not session.credential:
             raise ValueError("验证码尝试次数已用完，请重新发送")
 
-        proxy = _community().proxy()
-        if not session.credential:
-            session.attempts += 1
-            session.credential = await kuro_api.login_with_sms(
-                phone=session.phone,
-                code=value,
-                device=session.device,
-                distinct=session.distinct,
-                proxy=proxy,
-            )
+        session.busy = True
+        try:
+            proxy = _community().proxy()
+            if not session.credential:
+                session.attempts += 1
+                session.credential = await kuro_api.login_with_sms(
+                    phone=session.phone,
+                    code=value,
+                    device=session.device,
+                    distinct=session.distinct,
+                    proxy=proxy,
+                )
 
-        field_name = _kuro_field(_community())
-        # 写盘失败时保留短时正式凭据：重试保存不会再消费一次短信码。
-        await _persist(session.account_uid, field_name, session.credential)
-        account_uid = session.account_uid
+            # 等上游期间会话可能被关窗或超时回收：写盘前重新确认，已过期就不保存。
+            self._require(session_id)
+            field_name = _kuro_field(_community())
+            # 写盘失败时保留短时正式凭据：重试保存不会再消费一次短信码。
+            await _persist(session.account_uid, field_name, session.credential)
+            account_uid = session.account_uid
+        finally:
+            session.busy = False
         self.cancel(session_id)
         return {
             "uid": account_uid,

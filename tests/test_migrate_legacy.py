@@ -19,7 +19,7 @@
 
 #   Contact: DLmaster_361@163.com
 
-"""旧宿主账号快照的迁移用例。"""
+"""旧宿主账号快照的迁移用例：明确状态、失败可恢复与幂等。"""
 
 from __future__ import annotations
 
@@ -27,8 +27,18 @@ import json
 from pathlib import Path
 from types import SimpleNamespace
 
+import pytest
+from signflow import migrate as migrate_module
 from signflow.accounts_store import AccountsStore
-from signflow.migrate import migrate_host_accounts, migration_marker
+from signflow.migrate import (
+    MIGRATION_COMPLETED,
+    MIGRATION_NO_SOURCE,
+    MIGRATION_READ_FAILED,
+    MIGRATION_SKIPPED,
+    MIGRATION_WRITE_FAILED,
+    migrate_host_accounts,
+    migration_marker,
+)
 
 SNAPSHOT = {
     "uid-1": {
@@ -59,7 +69,10 @@ def test_reads_yaml_snapshot_without_decrypting_ciphertext(tmp_path: Path) -> No
     )
     store = AccountsStore(tmp_path / "accounts.json")
 
-    assert migrate_host_accounts(store, config=_config(config_dir)) == 2
+    result = migrate_host_accounts(store, config=_config(config_dir))
+    assert result.status == MIGRATION_COMPLETED
+    assert result.count == 2
+    assert result.error == ""
 
     records = {record.uid: record for record in store.load()}
     assert set(records) == {"uid-1", "uid-2"}
@@ -80,10 +93,14 @@ def test_reads_legacy_json_and_skips_after_marker(tmp_path: Path) -> None:
     )
     store = AccountsStore(tmp_path / "accounts.json")
 
-    assert migrate_host_accounts(store, config=_config(config_dir)) == 2
+    first = migrate_host_accounts(store, config=_config(config_dir))
+    assert first.status == MIGRATION_COMPLETED
+    assert first.count == 2
     # 删空账号后再次启动不能复活旧账号
     store.save([])
-    assert migrate_host_accounts(store, config=_config(config_dir)) == 0
+    again = migrate_host_accounts(store, config=_config(config_dir))
+    assert again.status == MIGRATION_SKIPPED
+    assert again.count == 0
 
 
 def test_missing_snapshot_writes_nothing(tmp_path: Path) -> None:
@@ -91,6 +108,154 @@ def test_missing_snapshot_writes_nothing(tmp_path: Path) -> None:
     config_dir.mkdir()
     store = AccountsStore(tmp_path / "accounts.json")
 
-    assert migrate_host_accounts(store, config=_config(config_dir)) == 0
+    result = migrate_host_accounts(store, config=_config(config_dir))
+    assert result.status == MIGRATION_NO_SOURCE
+    assert result.count == 0
     assert not store.path.exists()
     assert not migration_marker(store).exists()
+
+
+def test_corrupt_snapshot_is_read_failed_not_empty(tmp_path: Path) -> None:
+    """旧快照损坏不能被当成「没有旧账号」，要明确回报读取失败且不写标记。"""
+
+    config_dir = tmp_path / "config"
+    config_dir.mkdir()
+    (config_dir / "GameSignAccounts.json").write_text("{broken", encoding="utf-8")
+    store = AccountsStore(tmp_path / "accounts.json")
+
+    result = migrate_host_accounts(store, config=_config(config_dir))
+    assert result.status == MIGRATION_READ_FAILED
+    assert result.failed is True
+    assert "GameSignAccounts.json" in result.error
+    assert not store.path.exists()
+    assert not migration_marker(store).exists()
+
+    # 修复文件后重试即可完成迁移，不会被失败污染
+    (config_dir / "GameSignAccounts.json").write_text(
+        json.dumps(SNAPSHOT, ensure_ascii=False), encoding="utf-8"
+    )
+    retried = migrate_host_accounts(store, config=_config(config_dir))
+    assert retried.status == MIGRATION_COMPLETED
+    assert retried.count == 2
+
+
+def test_empty_snapshot_file_is_read_failed(tmp_path: Path) -> None:
+    config_dir = tmp_path / "config"
+    config_dir.mkdir()
+    (config_dir / "game_sign_accounts.yaml").write_text("", encoding="utf-8")
+    store = AccountsStore(tmp_path / "accounts.json")
+
+    result = migrate_host_accounts(store, config=_config(config_dir))
+    assert result.status == MIGRATION_READ_FAILED
+    assert not migration_marker(store).exists()
+
+
+class _BrokenCollection:
+    def items(self):
+        raise RuntimeError("collection unavailable")
+
+
+def test_collection_read_error_is_read_failed(tmp_path: Path) -> None:
+    config = SimpleNamespace(
+        ToolsConfig=SimpleNamespace(GameSign_Accounts=_BrokenCollection()),
+        config_path=tmp_path,
+    )
+    store = AccountsStore(tmp_path / "accounts.json")
+
+    result = migrate_host_accounts(store, config=config)
+    assert result.status == MIGRATION_READ_FAILED
+    assert "读取宿主账号集合失败" in result.error
+    assert not migration_marker(store).exists()
+
+
+def test_write_failure_leaves_no_marker_and_can_retry(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    config_dir = tmp_path / "config"
+    config_dir.mkdir()
+    (config_dir / "GameSignAccounts.json").write_text(
+        json.dumps(SNAPSHOT, ensure_ascii=False), encoding="utf-8"
+    )
+    store = AccountsStore(tmp_path / "accounts.json")
+
+    def broken_save(self, records):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(AccountsStore, "save", broken_save)
+    failed = migrate_host_accounts(store, config=_config(config_dir))
+    assert failed.status == MIGRATION_WRITE_FAILED
+    assert failed.failed is True
+    assert "写入账号文件失败" in failed.error
+    assert not migration_marker(store).exists()
+
+    monkeypatch.undo()
+    retried = migrate_host_accounts(store, config=_config(config_dir))
+    assert retried.status == MIGRATION_COMPLETED
+    assert retried.count == 2
+
+
+def test_persisted_count_mismatch_is_write_failed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """落盘后回读数量对不上时不能写完成标记。"""
+
+    config_dir = tmp_path / "config"
+    config_dir.mkdir()
+    (config_dir / "GameSignAccounts.json").write_text(
+        json.dumps(SNAPSHOT, ensure_ascii=False), encoding="utf-8"
+    )
+    store = AccountsStore(tmp_path / "accounts.json")
+    original_save = AccountsStore.save
+
+    def partial_save(self, records):
+        original_save(self, list(records)[:1])
+
+    monkeypatch.setattr(AccountsStore, "save", partial_save)
+    result = migrate_host_accounts(store, config=_config(config_dir))
+    assert result.status == MIGRATION_WRITE_FAILED
+    assert "数量不一致" in result.error
+    assert not migration_marker(store).exists()
+
+
+def test_existing_accounts_read_failure_is_read_failed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    store = AccountsStore(tmp_path / "accounts.json")
+
+    def broken_load(self):
+        raise ValueError("corrupt accounts file")
+
+    monkeypatch.setattr(AccountsStore, "load", broken_load)
+    result = migrate_host_accounts(store, config=_config(tmp_path))
+    assert result.status == MIGRATION_READ_FAILED
+    assert "读取已有账号文件失败" in result.error
+    assert not migration_marker(store).exists()
+
+
+def test_marker_write_failure_still_reports_completion_with_warning(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """账号文件已确认落盘时，标记写失败只告警，不误报迁移失败。"""
+
+    config_dir = tmp_path / "config"
+    config_dir.mkdir()
+    (config_dir / "GameSignAccounts.json").write_text(
+        json.dumps(SNAPSHOT, ensure_ascii=False), encoding="utf-8"
+    )
+    store = AccountsStore(tmp_path / "accounts.json")
+
+    class _UnwritableMarker:
+        def exists(self) -> bool:
+            return False
+
+        def write_text(self, *args, **kwargs):
+            raise OSError("read-only")
+
+    monkeypatch.setattr(
+        migrate_module, "migration_marker", lambda _store: _UnwritableMarker()
+    )
+    result = migrate_host_accounts(store, config=_config(config_dir))
+    assert result.status == MIGRATION_COMPLETED
+    assert result.count == 2
+    assert "迁移标记写入失败" in result.error
+    assert len(store.load()) == 2
