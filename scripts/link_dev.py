@@ -65,14 +65,16 @@ def _link(source: Path, target: Path) -> None:
     print(f"已联接：{target} -> {source}")
 
 
-def _unlink(target: Path) -> None:
-    """移除联接，不触碰源目录内容。"""
+def _unlink(target: Path, source: Path) -> None:
+    """只移除指向当前源码的联接，不触碰源目录内容。"""
 
     if not os.path.lexists(target):
         return
     if not _is_link(target):
         # 不是联接时按普通目录保留，避免误删源码或用户的真实拷贝。
         raise SystemExit(f"目标不是目录联接或符号链接，未删除：{target}")
+    if target.resolve() != source.resolve():
+        raise SystemExit(f"联接指向其他源码，未删除：{target}")
     if sys.platform == "win32" and not target.is_symlink():
         # junction 不是符号链接，rmdir 只卸联接，不会删源目录。
         result = subprocess.run(
@@ -110,7 +112,7 @@ def _remove_legacy_package_links(root: Path, plugins: Path) -> None:
         except OSError:
             resolved = None
         if resolved == source.resolve():
-            _unlink(target)
+            _unlink(target, source)
         else:
             print(f"保留指向其他位置的联接：{target}")
 
@@ -120,7 +122,9 @@ def main() -> int:
         description="把 SignFlow 多包仓库整仓联接进 AUTO-MAS plugins 目录"
     )
     parser.add_argument("--auto-mas", required=True, help="AUTO-MAS 仓库根目录")
-    parser.add_argument("--unlink", action="store_true", help="撤销联接")
+    parser.add_argument(
+        "--unlink", action="store_true", help="撤销指向本仓库的整仓联接"
+    )
     parser.add_argument(
         "--name",
         default=None,
@@ -150,7 +154,7 @@ def main() -> int:
     repo_name = args.name or root.name
     target = plugins / repo_name
     if args.unlink:
-        _unlink(target)
+        _unlink(target, root)
         return 0
     if target.resolve() == root.resolve() or os.path.lexists(target):
         print(f"跳过已存在：{target}")
