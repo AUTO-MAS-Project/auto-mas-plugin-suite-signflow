@@ -18,7 +18,7 @@
 #   along with SignFlow. If not, see <https://www.gnu.org/licenses/>.
 
 #   Contact: DLmaster_361@163.com
-"""工具页（TAG 页）：状态快照、签到设置接口与回退操作。"""
+"""工具页（TAG 页）：签到计划归属工具配置、状态快照与回退操作。"""
 
 from __future__ import annotations
 
@@ -29,29 +29,39 @@ from typing import ClassVar
 
 import pytest
 from auto_mas_core import TagItem, ToolPlugin, UiVisibility
-from fastapi import HTTPException
 from signflow import plugin as plugin_module
 from signflow.accounts import CommunityAccount, CommunityFacade
 from signflow.accounts_store import AccountsStore
-from signflow.config import SignFlowConfig
+from signflow.config import SignFields, SignFlowConfig
 from signflow.plugin import Plugin
 from signflow.tool import SignFlowTool, SnapshotFields, local_today
 
 TODAY = local_today()
 
+SIGN_FIELDS = {
+    "Enabled",
+    "Time",
+    "FallbackEnabled",
+    "FallbackTime",
+    "Notify",
+    "RunOnStartup",
+}
 
-def _tool(**snapshot: object) -> SignFlowTool:
-    """按当天日期构造工具配置；未给出的快照字段用「刚初始化」的默认值。"""
+
+def _tool(sign: SignFields | None = None, **snapshot: object) -> SignFlowTool:
+    """按当天日期构造工具配置；签到计划默认全部默认值。"""
 
     values: dict[str, object] = {
         "Date": TODAY,
-        "AutoSign": True,
         "Accounts": 2,
         "EnabledAccounts": 2,
         "SignedToday": 0,
     }
     values.update(snapshot)
-    return SignFlowTool(Snapshot=SnapshotFields(**values))
+    return SignFlowTool(
+        Sign=sign or SignFields(),
+        Snapshot=SnapshotFields(**values),
+    )
 
 
 def _tag_text(tool: SignFlowTool) -> tuple[str, str]:
@@ -72,34 +82,28 @@ class _FakeConfig(SignFlowConfig):
             setattr(self, name, getattr(other, name))
 
 
-class _Request:
-    """最小请求替身：只提供设置接口会用到的 JSON 读取。"""
-
-    def __init__(self, payload: object = None, *, broken_json: bool = False) -> None:
-        self._payload = payload
-        self._broken_json = broken_json
-
-    async def json(self) -> object:
-        if self._broken_json:
-            raise ValueError("bad json")
-        return self._payload
-
-
 def _make_plugin(config: SignFlowConfig | None = None) -> Plugin:
-    """绕过宿主接线直接构造插件；设置接口与快照方法不需要运行时。"""
+    """绕过宿主接线直接构造插件；设置同步与快照方法不需要运行时。"""
 
     plugin = object.__new__(Plugin)
     plugin.config = config if config is not None else SignFlowConfig()
     plugin._snapshot_event = asyncio.Event()
     plugin._snapshot_task = None
+    plugin._sign_entry_seeded = False
+    plugin._sign_signal_receiver = None
     return plugin
 
 
-@pytest.fixture(autouse=True)
-def _no_host_guard(monkeypatch: pytest.MonkeyPatch) -> None:
-    """设置接口另测来源校验；其余用例不依赖真实 HTTP 请求头。"""
+def _patch_transaction(monkeypatch: pytest.MonkeyPatch) -> None:
+    """把配置事务替身成空上下文；同步方法只要求进入/退出即可。"""
 
-    monkeypatch.setattr(plugin_module, "require_host_ui", lambda request: None)
+    @asynccontextmanager
+    async def _transaction():
+        yield
+
+    monkeypatch.setattr(
+        plugin_module, "config_manager", SimpleNamespace(transaction=_transaction)
+    )
 
 
 def test_plugin_declares_tool_entry() -> None:
@@ -108,6 +112,8 @@ def test_plugin_declares_tool_entry() -> None:
     assert issubclass(Plugin, ToolPlugin)
     assert Plugin.tool_type_key == "signflow"
     assert Plugin.decl.tool_class is SignFlowTool
+    # 签到计划是工具配置的可见分组，工作台与回退声明式表单共用同一份数据。
+    assert "Sign" in SignFlowTool.model_fields
 
 
 def test_tag_before_any_account() -> None:
@@ -169,14 +175,15 @@ def test_tag_ignores_yesterday_failure() -> None:
 def test_tag_auto_sign_disabled() -> None:
     """关闭自动签到时给出中性提示；当天已签完仍显示进度。"""
 
-    assert _tag_text(_tool(AutoSign=False)) == ("自动签到已关闭", "default")
-    assert _tag_text(_tool(AutoSign=False, SignedToday=2)) == ("已签到 2/2", "green")
+    off = SignFields(Enabled=False)
+    assert _tag_text(_tool(sign=off)) == ("自动签到已关闭", "default")
+    assert _tag_text(_tool(sign=off, SignedToday=2)) == ("已签到 2/2", "green")
 
 
 def test_status_fields_are_readable_snapshot_only() -> None:
-    """回退声明式表单展示的三句话都只取自快照，不触发任务。"""
+    """回退声明式表单展示的三句话都只取自快照与签到计划，不触发任务。"""
 
-    empty = _tool(Accounts=0, EnabledAccounts=0, AutoSign=False)
+    empty = _tool(Accounts=0, EnabledAccounts=0, sign=SignFields(Enabled=False))
     assert empty.compute_status_summary() == "尚未添加社区账号。"
     assert empty.compute_status_schedule() == "自动签到已关闭。"
     assert empty.compute_status_last_run() == "尚未执行签到。"
@@ -185,9 +192,10 @@ def test_status_fields_are_readable_snapshot_only() -> None:
         Accounts=2,
         EnabledAccounts=2,
         SignedToday=1,
-        Time="08:30",
+        sign=SignFields(Time="08:30"),
         LastRun="2026-12-19 08:30",
-        LastStatus="成功 1，失败 1",
+        LastSuccessful=1,
+        LastFailed=1,
     )
     assert running.compute_status_summary() == "今日已签到 1/2 个启用账号。"
     assert running.compute_status_schedule() == (
@@ -197,8 +205,7 @@ def test_status_fields_are_readable_snapshot_only() -> None:
     no_fallback = _tool(
         Accounts=2,
         EnabledAccounts=2,
-        Time="08:30",
-        FallbackEnabled=False,
+        sign=SignFields(Time="08:30", FallbackEnabled=False),
     )
     assert no_fallback.compute_status_schedule() == "自动签到已启用，每天 08:30 执行。"
 
@@ -208,11 +215,16 @@ def test_status_summary_reports_current_round_anomalies() -> None:
 
     failed = _tool(SignedToday=1, LastDate=TODAY, LastFailed=2)
     assert failed.compute_status_summary() == (
-        "今日已签到 1/2 个启用账号。最近一轮有 2 项失败。"
+        "今日已签到 1/2 个启用账号。今日有 2 项失败。"
     )
     pending = _tool(SignedToday=1, LastDate=TODAY, LastPending=1)
     assert pending.compute_status_summary() == (
-        "今日已签到 1/2 个启用账号。最近一轮有 1 项待验证。"
+        "今日已签到 1/2 个启用账号。今日有 1 项待验证。"
+    )
+    # 失败与待验证同时存在时都要说明，不能只报失败。
+    both = _tool(SignedToday=1, LastDate=TODAY, LastFailed=1, LastPending=1)
+    assert both.compute_status_summary() == (
+        "今日已签到 1/2 个启用账号。今日有 1 项失败，1 项待验证。"
     )
     # 昨天的异常不能污染今天的摘要。
     stale = _tool(SignedToday=1, LastDate="2000-01-01", LastFailed=2, LastPending=1)
@@ -242,184 +254,101 @@ def test_run_sign_trigger_calls_sign_service(monkeypatch: pytest.MonkeyPatch) ->
     assert calls == [True]
 
 
-def test_settings_round_trip_persists_to_plugin_config(
+def test_sign_settings_seed_entry_from_plugin_mirror(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """工作台保存签到设置写回插件配置，并请求刷新工具页 TAG。"""
+    """首次拿到默认工具配置时从插件配置镜像播种，停用再启用不丢签到计划。"""
+
+    _FakeConfig.updates = []
+    mirror = SignFields(
+        Enabled=False,
+        Time="09:30",
+        FallbackEnabled=False,
+        FallbackTime="21:30",
+    )
+    plugin = _make_plugin(_FakeConfig(Sign=mirror))
+    entry = _Entry()
+    plugin._extension_runtime = SimpleNamespace(instances=lambda: (entry,))
+    _patch_transaction(monkeypatch)
+
+    assert asyncio.run(plugin._sync_sign_settings()) is True
+    assert plugin._sign_entry_seeded is True
+    assert entry.Sign.Enabled is False
+    assert entry.Sign.Time == "09:30"
+    assert entry.Sign.FallbackEnabled is False
+    assert entry.Sign.FallbackTime == "21:30"
+    # 播种后的工具配置与镜像一致，不再重复写插件配置。
+    assert _FakeConfig.updates == []
+
+
+def test_sign_settings_write_entry_back_to_plugin_mirror(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """工具配置里的签到计划变更写回插件配置镜像，并带全部签到字段。"""
 
     _FakeConfig.updates = []
     plugin = _make_plugin(_FakeConfig())
+    entry = _Entry(Sign=SignFields(Enabled=False, Time="09:30"))
+    plugin._extension_runtime = SimpleNamespace(instances=lambda: (entry,))
+    _patch_transaction(monkeypatch)
 
-    @asynccontextmanager
-    async def _transaction():
-        yield
-
-    monkeypatch.setattr(
-        plugin_module, "config_manager", SimpleNamespace(transaction=_transaction)
-    )
-
-    initial = asyncio.run(plugin.get_sign_settings(_Request()))
-    assert initial == {
-        "code": 200,
-        "status": "success",
-        "message": "",
-        "data": {
-            "enabled": True,
-            "time": "08:00",
-            "fallbackEnabled": True,
-            "fallbackTime": "22:00",
-        },
-    }
-
-    saved = asyncio.run(
-        plugin.update_sign_settings(
-            _Request(
-                {
-                    "enabled": False,
-                    "time": "09:30",
-                    "fallbackEnabled": False,
-                    "fallbackTime": "21:30",
-                }
-            )
-        )
-    )
-
-    assert saved["message"] == "签到设置已保存"
-    assert saved["data"] == {
-        "enabled": False,
-        "time": "09:30",
-        "fallbackEnabled": False,
-        "fallbackTime": "21:30",
-    }
-    assert plugin.config.Sign.Enabled is False
-    assert plugin.config.Sign.Time == "09:30"
-    assert plugin.config.Sign.FallbackEnabled is False
-    assert plugin.config.Sign.FallbackTime == "21:30"
-    # 未出现在设置面板里的开关保持原值，不随保存被重置。
-    assert plugin.config.Sign.Notify is True
-    assert plugin.config.Sign.RunOnStartup is True
+    assert asyncio.run(plugin._sync_sign_settings()) is True
+    assert plugin._sign_entry_seeded is True
     assert len(_FakeConfig.updates) == 1
     patch, check_visibility = _FakeConfig.updates[0]
     assert check_visibility is False
     assert patch.model_fields_set == {"Sign"}
-    assert patch.Sign.model_fields_set == {
-        "Enabled",
-        "Time",
-        "FallbackEnabled",
-        "FallbackTime",
-    }
-    assert plugin._snapshot_event.is_set()
+    assert patch.Sign.model_fields_set == SIGN_FIELDS
+    assert plugin.config.Sign.Enabled is False
+    assert plugin.config.Sign.Time == "09:30"
+    # 未出现在修改里的开关保持原值，不随保存被重置。
+    assert plugin.config.Sign.FallbackEnabled is True
+    assert plugin.config.Sign.Notify is True
+    assert plugin.config.Sign.RunOnStartup is True
+
+    # 第二次同步时镜像已一致，不再重复写插件配置。
+    assert asyncio.run(plugin._sync_sign_settings()) is True
+    assert len(_FakeConfig.updates) == 1
 
 
-@pytest.mark.parametrize(
-    ("payload", "message"),
-    [
-        (
-            {
-                "enabled": True,
-                "time": "25:00",
-                "fallbackEnabled": True,
-                "fallbackTime": "22:00",
-            },
-            "签到时间需为 HH:MM",
-        ),
-        (
-            {
-                "enabled": True,
-                "time": "08:00",
-                "fallbackEnabled": True,
-                "fallbackTime": "24:00",
-            },
-            "兜底时间需为 HH:MM",
-        ),
-        (
-            {
-                "enabled": True,
-                "time": "22:00",
-                "fallbackEnabled": True,
-                "fallbackTime": "08:00",
-            },
-            "兜底时间需晚于签到时间",
-        ),
-        (
-            {
-                "enabled": True,
-                "time": "08:00",
-                "fallbackEnabled": True,
-                "fallbackTime": "22:00",
-                "unknown": 1,
-            },
-            "包含未知设置项 unknown",
-        ),
-        (
-            {
-                "enabled": "yes",
-                "time": "08:00",
-                "fallbackEnabled": True,
-                "fallbackTime": "22:00",
-            },
-            "enabled 需为布尔值",
-        ),
-        (
-            {
-                "enabled": True,
-                "time": "08:00",
-                "fallbackEnabled": True,
-                "fallbackTime": "22:00",
-                "notify": True,
-            },
-            "包含未知设置项 notify",
-        ),
-        (
-            {"enabled": True, "time": "08:00", "fallbackEnabled": True},
-            "缺少设置项 fallbackTime",
-        ),
-    ],
-)
-def test_settings_reject_invalid_payload(
-    payload: dict[str, object], message: str
+def test_sign_settings_retry_when_entry_missing(
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """非法设置返回可读的 400，不能把坏值写进插件配置。"""
+    """工具配置尚未创建时返回 False 让后台循环稍后重试。"""
 
     _FakeConfig.updates = []
-    plugin = _make_plugin(_FakeConfig())
+    plugin = _make_plugin(_FakeConfig(Sign=SignFields(Time="09:30")))
+    plugin._extension_runtime = SimpleNamespace(instances=lambda: ())
+    _patch_transaction(monkeypatch)
 
-    with pytest.raises(HTTPException) as raised:
-        asyncio.run(plugin.update_sign_settings(_Request(payload)))
-
-    assert raised.value.status_code == 400
-    assert message in raised.value.detail
+    assert asyncio.run(plugin._sync_sign_settings()) is False
+    assert plugin._sign_entry_seeded is False
     assert _FakeConfig.updates == []
 
 
-def test_settings_reject_broken_json() -> None:
-    """请求体不是 JSON 时给 400，而不是让宿主网关兜成 500。"""
+def test_sign_settings_skip_locked_tool_entry(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """工具配置被锁定时不播种也不写插件配置镜像。"""
 
-    plugin = _make_plugin(_FakeConfig())
+    _FakeConfig.updates = []
+    plugin = _make_plugin(_FakeConfig(Sign=SignFields(Time="09:30")))
+    entry = _Entry()
+    _Entry.writes = []
+    monkeypatch.setattr(type(entry), "is_locked", property(lambda self: True))
+    plugin._extension_runtime = SimpleNamespace(instances=lambda: (entry,))
+    _patch_transaction(monkeypatch)
 
-    with pytest.raises(HTTPException) as raised:
-        asyncio.run(plugin.update_sign_settings(_Request(broken_json=True)))
-
-    assert raised.value.status_code == 400
-    assert "不是有效的 JSON" in raised.value.detail
-
-
-def test_settings_routes_require_local_tool_proof() -> None:
-    """工作台设置接口走本机工具面板证明，普通 GET/POST 不能改签到设置。"""
-
-    from app.plugin.http import collect_route_decls
-
-    routes = {
-        (decl.path, decl.methods): decl.local_tool
-        for decl in collect_route_decls(_make_plugin())
-    }
-
-    assert routes[("/settings", ("GET",))] is True
-    assert routes[("/settings", ("POST",))] is True
+    assert asyncio.run(plugin._sync_sign_settings()) is False
+    assert plugin._sign_entry_seeded is False
+    assert entry.Sign.Time == "08:00"
+    assert _FakeConfig.updates == []
 
 
-def test_settings_reject_locked_config(monkeypatch: pytest.MonkeyPatch) -> None:
-    """插件配置被宿主锁定时保存返回 409，不能硬写。"""
+def test_sign_settings_skip_locked_plugin_config(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """插件配置被锁定时只跳过镜像写入，不阻塞工具页本身。"""
 
     class _LockedConfig(_FakeConfig):
         @property
@@ -428,107 +357,145 @@ def test_settings_reject_locked_config(monkeypatch: pytest.MonkeyPatch) -> None:
 
     _FakeConfig.updates = []
     plugin = _make_plugin(_LockedConfig())
+    entry = _Entry(Sign=SignFields(Time="09:30"))
+    plugin._extension_runtime = SimpleNamespace(instances=lambda: (entry,))
+    _patch_transaction(monkeypatch)
 
-    with pytest.raises(HTTPException) as raised:
-        asyncio.run(
-            plugin.update_sign_settings(
-                _Request(
-                    {
-                        "enabled": True,
-                        "time": "08:00",
-                        "fallbackEnabled": True,
-                        "fallbackTime": "22:00",
-                    }
-                )
-            )
-        )
-
-    assert raised.value.status_code == 409
-    assert "锁定" in raised.value.detail
+    assert asyncio.run(plugin._sync_sign_settings()) is True
+    assert plugin._sign_entry_seeded is True
     assert _FakeConfig.updates == []
 
 
-def test_settings_map_lock_race_to_conflict(monkeypatch: pytest.MonkeyPatch) -> None:
-    """校验后、写入前被锁住时同样返回 409，而不是让宿主兜成 500。"""
+def test_sign_settings_prefers_seeded_tool_entry() -> None:
+    """播种前以插件配置镜像为准，播种后以工具配置 Sign 分组的值为准。"""
 
-    class _RacingConfig(_FakeConfig):
-        async def update(self, other, *, check_visibility: bool = True) -> None:
-            raise ValueError("配置已锁定, 无法修改")
-
-    plugin = _make_plugin(_RacingConfig())
-
-    @asynccontextmanager
-    async def _transaction():
-        yield
-
-    monkeypatch.setattr(
-        plugin_module, "config_manager", SimpleNamespace(transaction=_transaction)
+    plugin = _make_plugin(_FakeConfig(Sign=SignFields(Enabled=False, Time="07:30")))
+    entry = _Entry(
+        Sign=SignFields(
+            Enabled=True,
+            Time="09:30",
+            FallbackEnabled=True,
+            FallbackTime="21:45",
+            Notify=False,
+            RunOnStartup=False,
+        )
     )
+    plugin._extension_runtime = SimpleNamespace(instances=lambda: (entry,))
 
-    with pytest.raises(HTTPException) as raised:
-        asyncio.run(
-            plugin.update_sign_settings(
-                _Request(
-                    {
-                        "enabled": True,
-                        "time": "08:00",
-                        "fallbackEnabled": True,
-                        "fallbackTime": "22:00",
-                    }
-                )
+    before = plugin.sign_settings()
+    assert before.enabled is False
+    assert before.time == "07:30"
+
+    plugin._sign_entry_seeded = True
+    settings = plugin.sign_settings()
+    assert settings.enabled is True
+    assert settings.time == "09:30"
+    assert settings.fallback_enabled is True
+    assert settings.fallback_time == "21:45"
+    assert settings.notify is False
+    assert settings.run_on_startup is False
+
+
+def test_sign_settings_disables_invalid_fallback() -> None:
+    """兜底时间不晚于签到时间时按关闭处理，与调度器保持一致。"""
+
+    plugin = _make_plugin(
+        _FakeConfig(
+            Sign=SignFields(
+                Time="23:00",
+                FallbackEnabled=True,
+                FallbackTime="22:00",
             )
         )
+    )
+    settings = plugin.sign_settings()
+    assert settings.time == "23:00"
+    assert settings.fallback_enabled is False
 
-    assert raised.value.status_code == 409
 
+def test_sign_signal_wakes_scheduler_and_snapshot() -> None:
+    """工具页改设置后叫醒调度循环并请求立即同步快照/镜像。"""
 
-def test_settings_save_wakes_scheduler(monkeypatch: pytest.MonkeyPatch) -> None:
-    """保存新的时间/启停后要立刻叫醒调度循环，否则改时间要等旧闹钟。"""
-
-    _FakeConfig.updates = []
-    plugin = _make_plugin(_FakeConfig())
+    plugin = _make_plugin()
     woke: list[bool] = []
     plugin._scheduler = SimpleNamespace(
         notify_settings_changed=lambda: woke.append(True)
     )
 
-    @asynccontextmanager
-    async def _transaction():
-        yield
-
-    monkeypatch.setattr(
-        plugin_module, "config_manager", SimpleNamespace(transaction=_transaction)
-    )
-
-    asyncio.run(
-        plugin.update_sign_settings(
-            _Request(
-                {
-                    "enabled": True,
-                    "time": "09:30",
-                    "fallbackEnabled": True,
-                    "fallbackTime": "22:00",
-                }
-            )
-        )
-    )
+    plugin._on_sign_settings_changed(None, None)
 
     assert woke == [True]
+    assert plugin._snapshot_event.is_set()
 
 
-def test_settings_check_host_ui(monkeypatch: pytest.MonkeyPatch) -> None:
-    """设置接口沿用面板身份校验，非本机页面不能改签到时间。"""
+def test_connect_sign_signal_registers_closure_and_disconnects(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """订阅用普通闭包并强引用；重复订阅/取消幂等，且只在运行期监听 Sign 组。"""
 
-    def _deny(request: object) -> None:
-        raise HTTPException(status_code=403, detail="此接口只允许本机调用")
+    calls: list[tuple[str, object, dict[str, object]]] = []
 
-    monkeypatch.setattr(plugin_module, "require_host_ui", _deny)
-    plugin = _make_plugin(_FakeConfig())
+    class _SignalTool:
+        @classmethod
+        def connect(cls, receiver, **kwargs):
+            calls.append(("connect", receiver, kwargs))
 
-    with pytest.raises(HTTPException) as raised:
-        asyncio.run(plugin.get_sign_settings(_Request()))
+        @classmethod
+        def disconnect(cls, receiver, **kwargs):
+            calls.append(("disconnect", receiver, kwargs))
 
-    assert raised.value.status_code == 403
+    monkeypatch.setattr(plugin_module, "SignFlowTool", _SignalTool)
+    plugin = _make_plugin()
+    woke: list[bool] = []
+    plugin._scheduler = SimpleNamespace(
+        notify_settings_changed=lambda: woke.append(True)
+    )
+
+    plugin._connect_sign_signal()
+    receiver = plugin._sign_signal_receiver
+    assert callable(receiver)
+    assert calls == [("connect", receiver, {"phase": "runtime", "group": "Sign"})]
+
+    plugin._connect_sign_signal()
+    assert len(calls) == 1
+
+    receiver(None, None)
+    assert woke == [True]
+    assert plugin._snapshot_event.is_set()
+
+    plugin._disconnect_sign_signal()
+    assert calls[-1] == (
+        "disconnect",
+        receiver,
+        {"phase": "runtime", "group": "Sign"},
+    )
+    assert plugin._sign_signal_receiver is None
+    plugin._disconnect_sign_signal()
+    assert len(calls) == 2
+
+
+def test_pre_disable_flushes_mirror_before_tool_entry_is_removed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """宿主停用会先删工具配置，停用钩子必须在此之前把签到计划收进镜像。"""
+
+    plugin = _make_plugin()
+    events: list[str] = []
+
+    async def _sync() -> bool:
+        events.append("sync")
+        return True
+
+    async def _parent(self) -> None:
+        events.append("parent")
+
+    plugin._sync_sign_settings = _sync
+    plugin._disconnect_sign_signal = lambda: events.append("disconnect")
+    monkeypatch.setattr(plugin_module.ToolPlugin, "pre_disable", _parent)
+
+    asyncio.run(plugin.pre_disable())
+
+    assert events == ["sync", "disconnect", "parent"]
 
 
 def _account(enabled: bool, signed_on: str = "", uid: str = "uid") -> CommunityAccount:
@@ -933,18 +900,20 @@ def test_snapshot_values_count_enabled_accounts(
 
     assert values is not None
     assert values["Date"] == TODAY
-    assert values["Time"] == "09:30"
-    assert values["AutoSign"] is True
-    assert values["FallbackEnabled"] is True
-    assert values["FallbackTime"] == "21:45"
     assert values["Accounts"] == 3
     assert values["EnabledAccounts"] == 2
     assert values["SignedToday"] == 1
     assert values["LastRun"] == f"{TODAY} 09:30"
     assert values["LastDate"] == TODAY
-    assert values["LastStatus"] == "成功 1，待验证 1，失败 1"
+    assert values["LastSuccessful"] == 1
+    assert values["LastAlready"] == 0
+    assert values["LastSkipped"] == 0
     assert values["LastFailed"] == 1
     assert values["LastPending"] == 1
+    # 签到计划已迁到工具配置的 Sign 分组，不再随快照固化设置与中文摘要。
+    assert "Time" not in values
+    assert "AutoSign" not in values
+    assert "LastStatus" not in values
 
 
 class _Entry(SignFlowTool):
@@ -983,7 +952,7 @@ def test_snapshot_write_updates_tool_tag(monkeypatch: pytest.MonkeyPatch) -> Non
         calls += 1
         assert _tag_text(entry) == ("签到异常 1", "red")
         assert entry.compute_status_summary() == (
-            "今日已签到 1/2 个启用账号。最近一轮有 1 项失败。"
+            "今日已签到 1/2 个启用账号。今日有 1 项失败，1 项待验证。"
         )
         # 快照未变化时第二次同步不再写工具配置，避免无谓的界面刷新。
         assert await original_sync() is True
@@ -1093,6 +1062,118 @@ def test_snapshot_worker_stop_is_idempotent() -> None:
         await plugin._stop_snapshot_worker()
 
     asyncio.run(scenario())
+
+
+def test_release_background_tasks_continues_after_one_stop_fails() -> None:
+    """一个后台任务收尾失败时仍要继续停掉另一个，不能留下孤儿调度循环。"""
+
+    plugin = _make_plugin()
+    stopped: list[bool] = []
+
+    async def _stop_scheduler() -> None:
+        stopped.append(True)
+
+    async def _failing_stop() -> None:
+        raise RuntimeError("快照任务停止失败")
+
+    async def scenario() -> None:
+        plugin._scheduler = SimpleNamespace(stop=_stop_scheduler)
+        plugin._stop_snapshot_worker = _failing_stop
+        await plugin._release_background_tasks()
+        assert stopped == [True]
+
+    asyncio.run(scenario())
+
+
+def test_disable_hook_runs_parent_cleanup_even_if_worker_stop_fails(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """生命周期钩子用 try/finally 保证父类收尾执行，即使子类清理抛错。"""
+
+    plugin = _make_plugin()
+    stopped: list[bool] = []
+    parent_calls: list[str] = []
+
+    async def _stop_scheduler() -> None:
+        stopped.append(True)
+
+    async def _parent_disable(self) -> None:
+        parent_calls.append("on_disable")
+
+    async def _failing_stop() -> None:
+        raise RuntimeError("快照任务停止失败")
+
+    monkeypatch.setattr(plugin_module.ToolPlugin, "on_disable", _parent_disable)
+
+    async def scenario() -> None:
+        plugin._scheduler = SimpleNamespace(stop=_stop_scheduler)
+        plugin._stop_snapshot_worker = _failing_stop
+        await plugin.on_disable()
+        assert stopped == [True]
+        assert parent_calls == ["on_disable"]
+
+    asyncio.run(scenario())
+
+
+def test_snapshot_reads_current_entry_inside_transaction(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """重载在等待配置事务期间替换了 ToolEntry，事务内必须取新实例写入。"""
+
+    plugin = _snapshot_plugin(monkeypatch)
+    old = _Entry()
+    new = _Entry()
+    _Entry.writes = []
+    active = [old]
+
+    @asynccontextmanager
+    async def _transaction():
+        # 模拟实例替换发生在拿到事务之后、写快照之前。
+        active[0] = new
+        yield
+
+    monkeypatch.setattr(
+        plugin_module, "config_manager", SimpleNamespace(transaction=_transaction)
+    )
+    plugin._extension_runtime = SimpleNamespace(instances=lambda: (active[0],))
+
+    assert asyncio.run(plugin._sync_tool_snapshot()) is True
+    assert old.Snapshot.Accounts == 0
+    assert new.Snapshot.Accounts == 3
+    assert len(_Entry.writes) == 1
+
+
+def test_snapshot_retries_when_entry_replaced_during_write(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """写入期间实例被替换时返回 False，让快照循环对新实例补写 TAG。"""
+
+    plugin = _snapshot_plugin(monkeypatch)
+    first = _Entry()
+    second = _Entry()
+    _Entry.writes = []
+    active = [first]
+
+    original_update = _Entry.update
+
+    async def _swapping_update(self, other, *, check_visibility: bool = True) -> None:
+        await original_update(self, other, check_visibility=check_visibility)
+        active[0] = second
+
+    monkeypatch.setattr(_Entry, "update", _swapping_update)
+
+    @asynccontextmanager
+    async def _transaction():
+        yield
+
+    monkeypatch.setattr(
+        plugin_module, "config_manager", SimpleNamespace(transaction=_transaction)
+    )
+    plugin._extension_runtime = SimpleNamespace(instances=lambda: (active[0],))
+
+    assert asyncio.run(plugin._sync_tool_snapshot()) is False
+    assert len(_Entry.writes) == 1
+    assert second.Snapshot.Accounts == 0
 
 
 def test_facade_change_callback_is_not_fatal(tmp_path) -> None:

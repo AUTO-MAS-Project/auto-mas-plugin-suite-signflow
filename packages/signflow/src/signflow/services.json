@@ -1,0 +1,49 @@
+{
+  "schema": "auto-mas.plugin-services/v1",
+  "provider": {
+    "id": "signflow",
+    "package": "signflow",
+    "import": "signflow",
+    "class": "Plugin",
+    "module": "signflow.plugin"
+  },
+  "services": [
+    {
+      "service": "signflow.community",
+      "method": "community",
+      "protocol": "SignflowCommunityCall",
+      "async": false,
+      "overload": false,
+      "signature": [
+        "def __call__(self) -> CommunityFacade: ..."
+      ],
+      "line": 220,
+      "doc": "返回社区账号与凭据门面，供附属插件取用。\n\n门面是无状态只读投影，每次调用返回同一实例，避免附属插件各自\n复制一份账号字段清单。"
+    },
+    {
+      "service": "signflow.community.writable",
+      "method": "write_lock_reason",
+      "protocol": "SignflowCommunityWritableCall",
+      "async": false,
+      "overload": false,
+      "signature": [
+        "def __call__(self) -> str: ..."
+      ],
+      "line": 545,
+      "doc": "返回当前写接口被宿主锁定的原因；未锁定时为空串。\n\n工具页写接口由 `SignFlowRoutes` 以 `@plugin_route(..., local_tool=True)`\n声明，宿主网关只校验本机来源、工具页绑定与短期证明，并在锁定时仍照常\n转发；配置锁由插件写端点经 `require_unlocked` 自行检查，这里统一给出\n插件配置镜像与工具配置的锁定原因。"
+    },
+    {
+      "service": "signflow.sign",
+      "method": "run_sign_in",
+      "protocol": "SignflowSignCall",
+      "async": true,
+      "overload": false,
+      "signature": [
+        "async def __call__(self, force: bool = False, *, wait: bool = False, retry_failed: bool = False) -> list[dict[str, object]]: ..."
+      ],
+      "line": 343,
+      "doc": "执行一轮社区签到。\n\n本插件持有账号与签到编排，页面、调度与外部调用都经这个方法触发；\n结果列表由调用方决定落盘与展示形式。`wait` 只给定时触发用：排队等\n手头那轮跑完，而不是把当天这次机会直接让掉。`retry_failed` 只给兜底\n补跑使用：忽略今日已尝试标记，跳过已完成或仅剩人工处理的平台，只重跑\n存在可重试必做失败的账号。\n\n同一插件的签到轮次由 `_run_lock` 串行化；兜底在拿到锁后才重新计算补跑\n计划并读取最新日报，期间手动轮已完成时直接静默结束，不再用旧日报覆盖\n新结果，也不发送重复通知。"
+    }
+  ],
+  "warnings": []
+}

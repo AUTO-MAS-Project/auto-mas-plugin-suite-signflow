@@ -27,6 +27,10 @@ Better-MAS-Tools 自身记录的上游（移植其抽卡、扫码与账号相关
 | [Scighost/Starward](https://github.com/Scighost/Starward) | 米游社凭据处理思路 | MIT |
 | [TomyJan/Yunzai-Kuro-Plugin](https://github.com/TomyJan/Yunzai-Kuro-Plugin) | 库街区 API 整理 | 见上游仓库 |
 
+## 日常便笺背景素材
+
+核心插件 `packages/signflow/src/signflow/ui/assets/community-notes/` 随包保存五张游戏日常便笺标题背景（`*-background.webp`，来源与即日归属见同目录 `ATTRIBUTION.md`）。这些背景是用户提供的原便笺素材（游戏 Wiki 公开图片，经 AUTO-MAS 文档站 https://doc.auto-mas.top/community-notes/ 分发），复制自 Better-MAS-Tools（AGPL-3.0）的 `frontend/src/assets/community-notes/`；2026-11-14 的需求记录要求随应用离线保存五张背景用于便笺与活动卡片，并明确游戏图标不再充当背景。版权归原权利人，具体 Wiki 页面与图片许可记录待补齐；本仓库未将背景重新标注为 MIT，也未分发游戏图标文件。
+
 ## 数据来源
 
 | 来源 | 用途 | 许可 |

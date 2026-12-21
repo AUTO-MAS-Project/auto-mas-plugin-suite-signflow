@@ -1,0 +1,49 @@
+{
+  "schema": "auto-mas.plugin-services/v1",
+  "provider": {
+    "id": "signflow_gacha",
+    "package": "signflow_gacha",
+    "import": "signflow_gacha",
+    "class": "Plugin",
+    "module": "signflow_gacha.plugin"
+  },
+  "services": [
+    {
+      "service": "signflow.gacha",
+      "method": "query_records",
+      "protocol": "SignflowGachaCall",
+      "async": true,
+      "overload": false,
+      "signature": [
+        "async def __call__(self, game: str, *, player_uid: str = '', pool: str = '', page: int = 1, page_size: int = 50) -> dict[str, object]: ..."
+      ],
+      "line": 69,
+      "doc": "查询某个游戏已入库的抽卡记录，由核心插件对外代发。"
+    },
+    {
+      "service": "signflow.gacha.fetch",
+      "method": "fetch_records",
+      "protocol": "SignflowGachaFetchCall",
+      "async": true,
+      "overload": false,
+      "signature": [
+        "async def __call__(self, game: str, *, account_uid: str, player_uid: str, max_pages: int = 100) -> dict[str, object]: ..."
+      ],
+      "line": 90,
+      "doc": "读取一个角色的抽卡记录并入库存档。\n\n暴露成协程而不是「返回门面再调用」：宿主 `CallGate` 只包住服务方法\n本身，只有这样插件停用时才会等到在途读取真正结束。"
+    },
+    {
+      "service": "signflow.gacha.games",
+      "method": "supported_games",
+      "protocol": "SignflowGachaGamesCall",
+      "async": true,
+      "overload": false,
+      "signature": [
+        "async def __call__(self) -> tuple[str, ...]: ..."
+      ],
+      "line": 60,
+      "doc": "返回已接通协议的游戏；前端按此决定显示哪些页签。\n\n同样以协程形式暴露：与另外两个服务保持同一种调用形态，调用方不必\n为「哪个是同步、哪个是异步」分叉处理。"
+    }
+  ],
+  "warnings": []
+}

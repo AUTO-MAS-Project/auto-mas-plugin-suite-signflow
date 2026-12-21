@@ -94,6 +94,33 @@ class SignFields(ConfigGroup):
         return self
 
 
+# 用户可编辑的签到计划字段；`MiyousheCoin` 是兼容旧配置的隐藏字段，不参与
+# 工具配置与插件配置镜像之间的同步，避免把旧值来回搬运。
+SIGN_FIELD_NAMES: tuple[str, ...] = (
+    "Enabled",
+    "Time",
+    "FallbackEnabled",
+    "FallbackTime",
+    "Notify",
+    "RunOnStartup",
+)
+
+
+def sign_fields_values(fields: SignFields) -> dict[str, object]:
+    """把签到计划分组投影成字段字典，用于镜像比较与冷态构造。"""
+
+    return {name: getattr(fields, name) for name in SIGN_FIELD_NAMES}
+
+
+def is_default_sign_fields(fields: SignFields) -> bool:
+    """签到计划是否仍全部为默认值；用于判断工具配置是否需要从镜像播种。"""
+
+    defaults = SignFields()
+    return all(
+        getattr(fields, name) == getattr(defaults, name) for name in SIGN_FIELD_NAMES
+    )
+
+
 class HandoffFields(ConfigGroup):
     """从旧宿主接管时的一次性交接状态。
 
@@ -116,8 +143,9 @@ class SignFlowConfig(PluginConfig):
         default_factory=CacheFields,
         description="日常便签缓存策略",
     )
-    # 签到计划只在工具页的单页工作台维护：插件设置页不再重复展示一份，
-    # 工作台通过 `@plugin_route("/settings")` 读写这一分组并持久化到插件配置。
+    # 签到计划的编辑真源是工具配置的 `Sign` 分组（工具页表单与工作台共同
+    # 读写，走宿主保存队列）；这一分组只作停用清空工具配置后的恢复镜像，
+    # 由插件在 `pre_disable` 与运行期同步时写回，因此不在插件设置页展示。
     Sign: Annotated[SignFields, ui(visibility=UiVisibility.HIDE)] = Field(
         default_factory=SignFields,
         description="每日签到调度",

@@ -29,7 +29,7 @@ $env:AUTO_MAS_ROOT = "D:\GitHub\AUTO-MAS"
 Remove-Item Env:\AUTO_MAS_ROOT   # 用完就清，别写进全局环境变量
 ```
 
-预期结果：`291 passed`（含面板 Node 回归，需要 `node` 在 `PATH` 中；没有时该条会跳过）。
+预期结果：`349 passed`（含面板 Node 回归，需要 `node` 在 `PATH` 中；没有时该条会跳过）。
 
 ## 没有主仓克隆怎么办
 
@@ -56,7 +56,10 @@ uvx --from ruff==0.16.8 ruff format --check .
 
 ## CI
 
-`.github/workflows/python-check.yml` 分两个作业：`lint` 在 ubuntu 上跑 ruff；
-`pytest` 在 windows 上稀疏检出主仓 `dev` 分支、`uv sync --locked --group dev` 之后
-用 `AUTO_MAS_ROOT` 跑本目录。目前没有挂 Linux 的测试作业 —— 宿主 `app/utils` 里
-有模块级 `win32` 导入，跨平台是否成立还没有验证过。
+`ci.yml` 先调用 `build-wheel.yml` 构建四个 wheel，再调用主仓的 `plugin-compliance-wheel-reusable.yml` 做合规检查（影子模式）。
+`build-wheel.yml` 分两个作业：`build` 在 ubuntu 上跑 ruff、版本一致性、`uv build`、
+`twine check --strict` 与 wheel 内容/元数据校验；`smoke` 在 windows 上稀疏检出主仓候选提交、
+`uv sync --locked --group dev` 安装四个 wheel 后，先跑 `scripts/plugin_contracts.py check`，
+再用 `AUTO_MAS_ROOT` 跑本目录。`publish.yml` 在标签发布时做严格合规验收与 PyPI 受信发布。
+目前没有挂 Linux 的测试作业 —— 宿主 `app/utils` 里有模块级 `win32` 导入，
+跨平台是否成立还没有验证过。

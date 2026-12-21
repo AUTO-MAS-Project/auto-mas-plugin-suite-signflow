@@ -31,7 +31,7 @@ import pytest
 from auto_mas_core import Plugin
 from signflow_token import login
 from signflow_token.captcha import CaptchaError
-from signflow_token.login import MAX_ATTEMPTS, MAX_SESSIONS, LoginFacade
+from signflow_token.login import MAX_ATTEMPTS, MAX_SESSIONS, LoginFacade, SessionExpired
 
 _CAPTCHA_ID = "3f7e2d848ce0cb7e7d019d621e556ce2"
 
@@ -90,7 +90,7 @@ async def _recorder(account_uid: str, field_name: str, credential: str) -> None:
     _PERSISTED.append((account_uid, field_name, credential))
 
 
-def _patch(monkeypatch, *, accounts=None, mode="manual", yunma=""):
+def _patch(monkeypatch, *, accounts=None, mode="yunma", yunma=""):
     """把账号门面、配置与写回全部换成替身。"""
 
     community = _Community(accounts if accounts is not None else [_Account("acc")])
@@ -280,8 +280,29 @@ def test_send_cools_down_same_phone(monkeypatch) -> None:
     asyncio.run(_scenario())
 
 
+def test_captcha_settings_default_to_automatic(monkeypatch) -> None:
+    """配置缺失或旧配置没有 Mode 时，按默认的自动验证处理。"""
+
+    facade = _patch(monkeypatch)
+    assert facade._captcha_settings() == ("yunma", "")
+
+    missing = LoginFacade(lambda: SimpleNamespace())
+    monkeypatch.setattr(login, "_persist", _recorder)
+    assert missing._captcha_settings() == ("yunma", "")
+
+
+def test_token_config_defaults_to_automatic_captcha() -> None:
+    """Token 插件配置默认使用自动验证，并把手动验证保留为可选项。"""
+
+    from signflow_token.config import TokenConfig
+
+    config = TokenConfig()
+    assert config.Captcha.Mode == "yunma"
+    assert config.Captcha.YunmaToken == ""
+
+
 def test_send_automatic_falls_back_when_manual_mode(monkeypatch) -> None:
-    """没开自动验证时如实说请人工，不返回假成功。"""
+    """显式设为手动验证时如实说请人工，不返回假成功。"""
 
     facade = _patch(monkeypatch, mode="manual")
     calls = _stub_sms(monkeypatch)
@@ -449,7 +470,97 @@ def test_close_drops_sessions(monkeypatch) -> None:
 
         session_id = (await facade.open("acc", "13800000000"))["sessionId"]
         facade.close()
-        with pytest.raises(ValueError, match="已过期"):
+        with pytest.raises(SessionExpired, match="已过期"):
             await facade.send(session_id, _verification())
 
     asyncio.run(_scenario())
+
+
+def test_send_manual_mode_checks_cooldown_before_prompting(monkeypatch) -> None:
+    """冷却期内自动发送直接说太频繁，不让用户白做一次人工验证。"""
+
+    facade = _patch(monkeypatch, mode="manual")
+    _stub_sms(monkeypatch)
+
+    async def _scenario():
+        """同一手机号发过一条后，再以自动方式请求。"""
+
+        first = (await facade.open("acc", "13800000000"))["sessionId"]
+        second = (await facade.open("acc", "13800000000"))["sessionId"]
+        await facade.send(first, _verification())
+        with pytest.raises(ValueError, match="过于频繁"):
+            await facade.send(second, None, automatic=True)
+        facade.close()
+
+    asyncio.run(_scenario())
+
+
+def test_cancel_releases_session_with_stable_code(monkeypatch) -> None:
+    """用户关窗后旧会话带稳定失效标识，前端据此作废本地会话。"""
+
+    facade = _patch(monkeypatch)
+    _stub_sms(monkeypatch)
+
+    async def _scenario():
+        """开窗后立刻关闭。"""
+
+        session_id = (await facade.open("acc", "13800000000"))["sessionId"]
+        facade.cancel(session_id)
+        assert session_id not in facade._sessions
+        with pytest.raises(SessionExpired, match="已过期") as caught:
+            await facade.send(session_id, _verification())
+        assert caught.value.code == "session_expired"
+        with pytest.raises(SessionExpired):
+            await facade.finish(session_id, "123456")
+        facade.close()
+
+    asyncio.run(_scenario())
+
+
+def test_send_automatic_rejects_busy_session(monkeypatch) -> None:
+    """自动发送在途时再次请求会被拒绝，不会并发识别两次。"""
+
+    facade = _patch(monkeypatch)
+    _stub_sms(monkeypatch)
+
+    async def _scenario():
+        """把会话标成忙再自动发码。"""
+
+        session_id = (await facade.open("acc", "13800000000"))["sessionId"]
+        facade._sessions[session_id].busy = True
+        with pytest.raises(ValueError, match="正在执行"):
+            await facade.send(session_id, None, automatic=True)
+        facade.close()
+
+    asyncio.run(_scenario())
+
+
+def test_finish_expired_during_login_does_not_persist(monkeypatch) -> None:
+    """等上游换凭据期间会话过期，凭据不再写回账号库。"""
+
+    facade = _patch(monkeypatch)
+    _stub_sms(monkeypatch)
+    login_calls: list[dict] = []
+
+    async def _expire(**kwargs):
+        """模拟上游返回前会话被关窗回收。"""
+
+        login_calls.append(kwargs)
+        for session_id in list(facade._sessions):
+            facade.cancel(session_id)
+        return "{kuro}"
+
+    monkeypatch.setattr(login.kuro_api, "login_with_sms", _expire)
+
+    async def _scenario():
+        """走完发码后提交验证码。"""
+
+        session_id = (await facade.open("acc", "13800000000"))["sessionId"]
+        await facade.send(session_id, _verification())
+        with pytest.raises(SessionExpired, match="已过期"):
+            await facade.finish(session_id, "123456")
+        assert session_id not in facade._sessions
+
+    asyncio.run(_scenario())
+    assert len(login_calls) == 1
+    assert _PERSISTED == []

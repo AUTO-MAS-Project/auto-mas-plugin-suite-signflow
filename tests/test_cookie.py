@@ -26,11 +26,8 @@ import asyncio
 from types import SimpleNamespace
 
 import pytest
-from signflow.api import (
-    CookieAcquireIn,
-    acquire_cookie_value,
-    get_metadata,
-)
+from _api_support import call_route, install_panel, routes_for
+from signflow.api import CookieAcquireIn
 
 pytest.importorskip("auto_mas_core")
 
@@ -51,13 +48,32 @@ class _Services:
             return lambda: {"SklandToken": ("refresh",)}
         if name in {"signflow.notes", "signflow.gacha", "signflow.token"}:
             return object()
+        if name == "signflow.community.writable":
+            return lambda: ""
         return default
 
 
-def _patch(monkeypatch, services) -> None:
-    from auto_mas_core import Plugin
+_ACTIVE_SERVICES = None
 
-    monkeypatch.setattr(Plugin, "services", services, raising=False)
+
+def _patch(monkeypatch, services) -> None:
+    """装上工具面板身份，并把服务表交给本次路由替身。"""
+
+    global _ACTIVE_SERVICES
+    _ACTIVE_SERVICES = services
+    install_panel(monkeypatch, services)
+
+
+async def get_metadata():
+    return await call_route(routes_for(_ACTIVE_SERVICES), "get_metadata", method="GET")
+
+
+async def acquire_cookie_value(payload: CookieAcquireIn):
+    return await call_route(
+        routes_for(_ACTIVE_SERVICES),
+        "acquire_cookie_value",
+        body=payload.model_dump(),
+    )
 
 
 def _acquire(field: str = "SklandToken"):

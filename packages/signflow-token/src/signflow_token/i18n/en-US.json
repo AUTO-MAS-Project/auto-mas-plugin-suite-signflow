@@ -3,5 +3,7 @@
   "plugins.signflow_token.market.summary": "Obtains game community tokens via QR code, SMS or credentials. Credentials stay on this machine.",
   "plugins.signflow_token.config.Captcha.label": "CAPTCHA",
   "plugins.signflow_token.config.Captcha.Mode.label": "Verification method",
+  "plugins.signflow_token.config.Captcha.Mode.options.yunma": "Automatic (recommended)",
+  "plugins.signflow_token.config.Captcha.Mode.options.manual": "Manual",
   "plugins.signflow_token.config.Captcha.YunmaToken.label": "Yunma API key"
 }

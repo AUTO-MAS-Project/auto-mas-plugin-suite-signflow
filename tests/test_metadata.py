@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 
 import pytest
-from signflow.api import get_metadata
+from _api_support import call_route, install_panel, routes_for
 
 pytest.importorskip("auto_mas_core")
 
@@ -46,10 +46,21 @@ class _Services:
         return default
 
 
-def _patch(monkeypatch, services) -> None:
-    from auto_mas_core import Plugin
+_ACTIVE_SERVICES = None
 
-    monkeypatch.setattr(Plugin, "services", services, raising=False)
+
+def _patch(monkeypatch, services) -> None:
+    """装上工具面板身份，并把服务表交给本次路由替身。"""
+
+    global _ACTIVE_SERVICES
+    _ACTIVE_SERVICES = services
+    install_panel(monkeypatch, services)
+
+
+async def get_metadata():
+    """按新形态调用能力清单端点：面板身份 + 本机凭据。"""
+
+    return await call_route(routes_for(_ACTIVE_SERVICES), "get_metadata", method="GET")
 
 
 def test_metadata_reports_stable_ids_and_token_actions(monkeypatch) -> None:

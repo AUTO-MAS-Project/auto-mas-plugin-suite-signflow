@@ -18,7 +18,7 @@ on:
 permissions:
   contents: read
 
-# 正式 SDK 标签（>5.10.0b2）尚未发布时的提前验收候选宿主：显式指定提交，
+# 正式 SDK 标签（5.10.0b2）尚未发布时的提前验收候选宿主：显式指定提交，
 # 只用于 PR/分支 CI；不改变发行包 auto-mas-core 依赖下限，发布标签构建仍严格要求正式 SDK 标签。
 env:
   SDK_CANDIDATE_HOST_SHA: e2b40397e618b3a6ba5c2d0e3b0b4cbf1614a7fd
@@ -83,8 +83,24 @@ jobs:
               [wheel] = Path("dist").glob(prefix + "-*.whl")
               sdist = Path("dist", prefix + ".tar.gz")
               with ZipFile(wheel) as archive:
-                  [metadata] = [p for p in archive.namelist() if p.endswith(".dist-info/METADATA")]
+                  members = set(archive.namelist())
+                  [metadata] = [p for p in members if p.endswith(".dist-info/METADATA")]
                   wheel_info = BytesParser().parsebytes(archive.read(metadata))
+                  package_dir = name.replace("-", "_")
+                  missing_i18n = [
+                      f"{package_dir}/i18n/{locale}.json"
+                      for locale in ("zh-CN", "en-US", "ja-JP")
+                      if f"{package_dir}/i18n/{locale}.json" not in members
+                  ]
+                  if missing_i18n:
+                      raise SystemExit(f"{name} 的 wheel 缺少 i18n 词表：{missing_i18n}")
+                  if name == "signflow" and f"{package_dir}/ui/manifest.json" not in members:
+                      raise SystemExit("signflow 的 wheel 缺少 ui/manifest.json")
+                  if name == "signflow" and not any(
+                      p.startswith(f"{package_dir}/ui/") and p.endswith((".js", ".css"))
+                      for p in members
+                  ):
+                      raise SystemExit("signflow 的 wheel 缺少 ui 资源脚本或样式")
               with tarfile.open(sdist) as archive:
                   [metadata] = [p for p in archive.getnames() if p.count("/") == 1 and p.endswith("/PKG-INFO")]
                   source_info = BytesParser().parsebytes(archive.extractfile(metadata).read())
@@ -231,4 +247,5 @@ jobs:
           $hostRoot = (Resolve-Path host).Path
           $sdkRoot = Join-Path $hostRoot 'plugins/auto_mas_core/src'
           $env:PYTHONPATH = ($hostRoot, $sdkRoot) -join [IO.Path]::PathSeparator
+          uv run --project host --frozen --no-sync python host/scripts/plugin_contracts.py check .
           uv run --project host --frozen --no-sync python -m pytest tests -q

@@ -1,0 +1,157 @@
+{
+  "schema": "auto-mas.plugin-services/v1",
+  "provider": {
+    "id": "signflow_token",
+    "package": "signflow_token",
+    "import": "signflow_token",
+    "class": "Plugin",
+    "module": "signflow_token.plugin"
+  },
+  "services": [
+    {
+      "service": "signflow.token",
+      "method": "credential_status",
+      "protocol": "SignflowTokenCall",
+      "async": true,
+      "overload": false,
+      "signature": [
+        "async def __call__(self, account_ids: Iterable[str] | None = None) -> tuple[dict[str, object], ...]: ..."
+      ],
+      "line": 88,
+      "doc": "盘点各账号的社区凭据配置与格式状态。\n\n做成协程与其他附属插件服务保持一致：调用方不必为哪个同步哪个异步分叉。"
+    },
+    {
+      "service": "signflow.token.capabilities",
+      "method": "capabilities",
+      "protocol": "SignflowTokenCapabilitiesCall",
+      "async": false,
+      "overload": false,
+      "signature": [
+        "def __call__(self) -> dict[str, tuple[str, ...]]: ..."
+      ],
+      "line": 74,
+      "doc": "返回凭据字段到实际动作的对照，供核心面板生成能力清单。"
+    },
+    {
+      "service": "signflow.token.login",
+      "method": "open_login",
+      "protocol": "SignflowTokenLoginCall",
+      "async": true,
+      "overload": false,
+      "signature": [
+        "async def __call__(self, account_uid: str, phone: str) -> dict[str, object]: ..."
+      ],
+      "line": 105,
+      "doc": "开启一次库街区短信登录会话，返回会话号与极验标识。"
+    },
+    {
+      "service": "signflow.token.login.account_uid",
+      "method": "supports_account_uid",
+      "protocol": "SignflowTokenLoginAccountUidCall",
+      "async": false,
+      "overload": false,
+      "signature": [
+        "def __call__(self) -> bool: ..."
+      ],
+      "line": 79,
+      "doc": "本版本提交登录验证码时支持账号归属校验。\n\n核心插件据此识别旧版 Token 插件；旧版没有这个服务，必须在发码前\n提示升级，不能到提交阶段才因三参调用报 500。"
+    },
+    {
+      "service": "signflow.token.login.cancel",
+      "method": "cancel_login",
+      "protocol": "SignflowTokenLoginCancelCall",
+      "async": true,
+      "overload": false,
+      "signature": [
+        "async def __call__(self, session_id: str) -> None: ..."
+      ],
+      "line": 131,
+      "doc": "用户关闭短信登录窗口：立刻丢弃会话里的手机号与在途凭据。"
+    },
+    {
+      "service": "signflow.token.login.send",
+      "method": "send_login_code",
+      "protocol": "SignflowTokenLoginSendCall",
+      "async": true,
+      "overload": false,
+      "signature": [
+        "async def __call__(self, session_id: str, verification: dict[str, str] | None = None, *, automatic: bool = False) -> dict[str, object]: ..."
+      ],
+      "line": 110,
+      "doc": "发送短信验证码；automatic=True 时先自己过一遍极验。"
+    },
+    {
+      "service": "signflow.token.login.submit",
+      "method": "submit_login_code",
+      "protocol": "SignflowTokenLoginSubmitCall",
+      "async": true,
+      "overload": false,
+      "signature": [
+        "async def __call__(self, session_id: str, code: str, account_uid: str | None = None) -> dict[str, object]: ..."
+      ],
+      "line": 121,
+      "doc": "提交短信验证码，成功后把库街区凭据写回账号组。"
+    },
+    {
+      "service": "signflow.token.password.login",
+      "method": "password_login",
+      "protocol": "SignflowTokenPasswordLoginCall",
+      "async": true,
+      "overload": false,
+      "signature": [
+        "async def __call__(self, account_uid: str, phone: str, password: str) -> dict[str, object]: ..."
+      ],
+      "line": 155,
+      "doc": "塔吉多账密换取凭据；由核心插件 API 鉴权后转发。"
+    },
+    {
+      "service": "signflow.token.qr.check",
+      "method": "check_qr_login",
+      "protocol": "SignflowTokenQrCheckCall",
+      "async": true,
+      "overload": false,
+      "signature": [
+        "async def __call__(self, provider: str, ticket: str, device: str = '') -> dict[str, object]: ..."
+      ],
+      "line": 141,
+      "doc": "轮询扫码状态；由核心插件 API 鉴权后转发。"
+    },
+    {
+      "service": "signflow.token.qr.create",
+      "method": "create_qr_login",
+      "protocol": "SignflowTokenQrCreateCall",
+      "async": true,
+      "overload": false,
+      "signature": [
+        "async def __call__(self, provider: str) -> dict[str, object]: ..."
+      ],
+      "line": 136,
+      "doc": "创建扫码登录二维码；由核心插件 API 鉴权后转发。"
+    },
+    {
+      "service": "signflow.token.qr.save",
+      "method": "save_qr_login",
+      "protocol": "SignflowTokenQrSaveCall",
+      "async": true,
+      "overload": false,
+      "signature": [
+        "async def __call__(self, account_uid: str, provider: str, credential: str) -> dict[str, object]: ..."
+      ],
+      "line": 148,
+      "doc": "保存扫码得到的凭据；由核心插件 API 鉴权后转发。"
+    },
+    {
+      "service": "signflow.token.refresh",
+      "method": "refresh_credential",
+      "protocol": "SignflowTokenRefreshCall",
+      "async": true,
+      "overload": false,
+      "signature": [
+        "async def __call__(self, account_uid: str, fields: Iterable[str] | None = None) -> dict[str, object]: ..."
+      ],
+      "line": 98,
+      "doc": "刷新指定账号的凭据并写回账号组。"
+    }
+  ],
+  "warnings": []
+}

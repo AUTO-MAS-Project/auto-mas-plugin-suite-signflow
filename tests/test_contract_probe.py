@@ -23,21 +23,70 @@
 
 from __future__ import annotations
 
+import inspect
+
 import pytest
 from signflow import providers
 from signflow.protocols import cloud_genshin, kuro, miyoushe, skland, taygedo
 
 
+def _param_names(function: object) -> list[str]:
+    return list(inspect.signature(function).parameters)
+
+
 def test_local_protocols_expose_sign_entrypoints() -> None:
-    assert callable(skland.skland_sign_in)
-    assert callable(miyoushe.miyoushe_sign_in)
-    assert callable(miyoushe.merge_miyoushe_cookie_update)
-    assert callable(kuro.kuro_sign_in)
-    assert callable(taygedo.sign_taygedo)
-    assert callable(taygedo.parse_taygedo_credential)
-    assert callable(taygedo.serialize_taygedo_credential)
-    assert callable(taygedo.validate_taygedo_credential)
-    assert callable(cloud_genshin.cloud_genshin_sign_in)
+    """入口不仅存在，参数名与顺序也是调用方和回调依赖的契约。"""
+
+    assert _param_names(skland.skland_sign_in) == [
+        "token",
+        "app_code",
+        "proxy",
+        "on_credential_update",
+    ]
+    assert _param_names(miyoushe.miyoushe_sign_in) == [
+        "cookie",
+        "proxy",
+        "account_name",
+        "account_uid",
+        "on_credential_update",
+        "coin_enabled",
+        "coin_blocked_on",
+        "on_coin_blocked",
+        "device_id",
+        "device_fp",
+        "enabled_games",
+    ]
+    assert _param_names(miyoushe.merge_miyoushe_cookie_update) == [
+        "cookie",
+        "updated_cookie",
+    ]
+    assert _param_names(kuro.kuro_sign_in) == ["token", "proxy", "enabled_games"]
+    assert _param_names(taygedo.sign_taygedo) == [
+        "raw",
+        "proxy",
+        "on_credential_update",
+        "enabled_games",
+    ]
+    assert _param_names(taygedo.parse_taygedo_credential) == ["raw"]
+    assert _param_names(taygedo.validate_taygedo_credential) == ["raw"]
+    assert _param_names(taygedo.serialize_taygedo_credential) == ["credential"]
+    assert _param_names(cloud_genshin.cloud_genshin_sign_in) == [
+        "token",
+        "account_name",
+        "account_uid",
+        "proxy",
+    ]
+
+
+def test_protocol_entrypoints_are_async_where_callers_await() -> None:
+    for function in (
+        skland.skland_sign_in,
+        miyoushe.miyoushe_sign_in,
+        kuro.kuro_sign_in,
+        taygedo.sign_taygedo,
+        cloud_genshin.cloud_genshin_sign_in,
+    ):
+        assert inspect.iscoroutinefunction(function)
 
 
 def test_protocols_no_longer_import_host_modules() -> None:
@@ -70,3 +119,28 @@ def test_registry_token_fields() -> None:
         "KuroToken",
         "TaygedoToken",
     }
+    assert providers.PROVIDERS_BY_TOKEN_FIELD == {
+        provider.token_field: provider for provider in providers.PROVIDERS
+    }
+    assert len(providers.PROVIDERS_BY_TOKEN_FIELD) == len(providers.PROVIDERS)
+
+
+def test_provider_registry_entries_are_wired_to_their_protocol() -> None:
+    """每个平台注册项的执行器必须真的接到对应协议模块，而不是空壳占位。"""
+
+    expected = {
+        "skland": "from .protocols import skland",
+        "miyoushe": "from .protocols import miyoushe",
+        "cloud_genshin": "from .protocols import cloud_genshin",
+        "kuro": "from .protocols import kuro",
+        "taygedo": "from .protocols import taygedo",
+    }
+    platform_ids = [provider.platform_id for provider in providers.PROVIDERS]
+    assert sorted(platform_ids) == sorted(expected)
+    for provider in providers.PROVIDERS:
+        assert callable(provider.runner)
+        assert callable(provider.resolve_platforms)
+        assert callable(provider.error_game)
+        assert provider.games == providers.GAME_CATALOG[provider.platform_id]
+        source = inspect.getsource(provider.runner)
+        assert expected[provider.platform_id] in source
