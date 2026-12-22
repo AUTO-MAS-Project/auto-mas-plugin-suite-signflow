@@ -375,5 +375,6 @@
   "plugins.signflow.api.badParameter": "Invalid format for {field}",
   "plugins.signflow.api.validationSeparator": "; ",
   "plugins.signflow.api.checkBody": "Check the submitted data.",
-  "plugins.signflow.api.invalidParameters": "Invalid request: {details}"
+  "plugins.signflow.api.invalidParameters": "Invalid request: {details}",
+  "plugins.signflow.api.signInBusy": "A community check-in is already running. Try again later."
 }

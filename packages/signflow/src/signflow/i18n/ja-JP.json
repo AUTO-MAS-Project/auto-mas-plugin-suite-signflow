@@ -375,5 +375,6 @@
   "plugins.signflow.api.badParameter": "{field} の形式が正しくありません",
   "plugins.signflow.api.validationSeparator": "；",
   "plugins.signflow.api.checkBody": "送信内容を確認してください。",
-  "plugins.signflow.api.invalidParameters": "リクエストのパラメーターが無効です：{details}"
+  "plugins.signflow.api.invalidParameters": "リクエストのパラメーターが無効です：{details}",
+  "plugins.signflow.api.signInBusy": "コミュニティのチェックインを実行中です。しばらくしてから再試行してください。"
 }

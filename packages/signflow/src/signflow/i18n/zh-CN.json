@@ -375,5 +375,6 @@
   "plugins.signflow.api.badParameter": "{field} 格式不正确",
   "plugins.signflow.api.validationSeparator": "；",
   "plugins.signflow.api.checkBody": "请检查提交内容",
-  "plugins.signflow.api.invalidParameters": "请求参数不合法：{details}"
+  "plugins.signflow.api.invalidParameters": "请求参数不合法：{details}",
+  "plugins.signflow.api.signInBusy": "游戏社区签到正在执行，请稍后重试"
 }
