@@ -30,6 +30,7 @@ from datetime import datetime, timedelta
 from typing import TYPE_CHECKING
 
 from .clock import local_now
+from .messages import text as _text
 
 if TYPE_CHECKING:
     from .plugin import Plugin
@@ -114,8 +115,15 @@ def format_report(results: Iterable[Mapping[str, object]]) -> str:
 
     rows = list(results)
     if not rows:
-        return "本轮没有需要签到的社区账号。"
+        return _text("notification.empty", "本轮没有需要签到的社区账号。")
 
+    labels = {
+        "成功": "panel.sign.ok",
+        "已签到": "panel.result.already",
+        "待验证": "panel.sign.pending",
+        "跳过": "panel.sign.skipped",
+        "失败": "panel.sign.failed",
+    }
     lines: list[str] = []
     failed = 0
     pending = 0
@@ -131,20 +139,41 @@ def format_report(results: Iterable[Mapping[str, object]]) -> str:
             for part in (
                 str(row.get("platform") or ""),
                 str(row.get("account") or ""),
-                status,
+                _text(labels[status], status) if status in labels else status,
             )
             if part
         )
-        lines.append(f"{head}：{reason}" if reason else head)
+        lines.append(
+            _text("notification.detail", "{head}：{reason}", head=head, reason=reason)
+            if reason
+            else head
+        )
     if failed:
-        summary = f"共 {len(rows)} 条，失败 {failed} 条"
+        summary = _text(
+            "notification.failed",
+            "共 {total} 条，失败 {failed} 条",
+            total=len(rows),
+            failed=failed,
+        )
     elif pending:
-        summary = f"共 {len(rows)} 条，待验证 {pending} 条，其余完成"
+        summary = _text(
+            "notification.pending",
+            "共 {total} 条，待验证 {pending} 条，其余完成",
+            total=len(rows),
+            pending=pending,
+        )
     else:
-        summary = f"共 {len(rows)} 条，全部完成"
+        summary = _text(
+            "notification.complete", "共 {total} 条，全部完成", total=len(rows)
+        )
     # 待验证（如米游币触发人机验证）与失败分开计数，但不从标题里丢掉。
     if failed and pending:
-        summary += f"，待验证 {pending} 条"
+        summary = _text(
+            "notification.withPending",
+            "{summary}，待验证 {pending} 条",
+            summary=summary,
+            pending=pending,
+        )
     return f"{summary}\n" + "\n".join(lines)
 
 
@@ -361,7 +390,10 @@ class SignScheduler:
 
         try:
             await Notify.send_global(
-                NotifyPayload(title="游戏社区签到", text=format_report(results)),
+                NotifyPayload(
+                    title=_text("notification.title", "游戏社区签到"),
+                    text=format_report(results),
+                ),
                 include_system=True,
             )
         except Exception as error:  # noqa: BLE001 - 通知是旁路

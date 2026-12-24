@@ -42,6 +42,8 @@ const instrumentedPanelSource = panelSource.replace(
           tokenLoaded,
           tokenLoading,
         },
+        api,
+        runSign,
         setSignSwitch,
         setSignTime,
         retrySignSave,
@@ -117,7 +119,9 @@ function createHarness() {
     t: key => key,
     notify: (level, message) => notifications.push({ level, message }),
     confirm: async () => ({ confirmed: false }),
-    requestLocal: async (method, path, body) => {
+    requestLocal: async (method, requestPath, body) => {
+      // Match paths like the host router, separately from the query string.
+      const [path] = requestPath.split("?");
       requests.push({ method, path, body });
       if (path === "/token/login/open") {
         const pending = deferred();
@@ -159,6 +163,32 @@ function createHarness() {
     setSaveResult: result => { saveResult = result; },
   };
 }
+
+test("manual check-in and subsequent reads send the active panel locale as query, not in the body", async () => {
+  const { panel, hook } = createHarness();
+  const calls = [];
+  panel.requestLocal = async (method, path, body) => {
+    calls.push({ method, path, body });
+    return { ok: true, data: {} };
+  };
+  panel.locale.value = "en-US";
+  await hook.runSign();
+  assert.deepEqual(calls, [
+    { method: "POST", path: "/sign/run?locale=en-US", body: { force: false } },
+    { method: "GET", path: "/sign/result?locale=en-US", body: undefined },
+    { method: "GET", path: "/accounts?locale=en-US", body: undefined },
+  ]);
+
+  // The same panel can change language; keep existing and repeated query values.
+  panel.locale.value = "ja-JP";
+  await hook.api("GET", "/metadata?tag=a%2Bb&locale=en-US&tag=x+y&locale=zh-CN");
+  const [path, search] = calls.at(-1).path.split("?");
+  assert.equal(path, "/metadata");
+  const params = new URLSearchParams(search);
+  assert.deepEqual(params.getAll("locale"), ["ja-JP"]);
+  assert.deepEqual(params.getAll("tag"), ["a+b", "x y"]);
+  assert.equal(calls.at(-1).body, undefined);
+});
 
 function openSmsAs(harness, uid) {
   harness.hook.state.managedUid.value = uid;

@@ -257,7 +257,12 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
         }
         let result;
         try {
-          result = await localRequest.call(props.panel, method, path, body);
+          // requestLocal 不附带界面语言；宿主普通插件路由只读取查询参数 locale。
+          const sep = path.indexOf("?");
+          const route = sep < 0 ? path : path.slice(0, sep);
+          const query = new URLSearchParams(sep < 0 ? "" : path.slice(sep + 1));
+          query.set("locale", panelLocale(props.panel));
+          result = await localRequest.call(props.panel, method, route + "?" + query, body);
         } catch (error) {
           if (error && error.message === "local_tool_unavailable") {
             throw new Error(t(props.panel, "panel.errors.localToolUnavailable", "当前页面无法访问本机工具接口，请在 AUTO-MAS 工具箱中打开"));
