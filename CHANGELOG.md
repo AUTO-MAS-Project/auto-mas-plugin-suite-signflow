@@ -3,6 +3,12 @@
 本仓库遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，
 版本号遵循 [Semantic Versioning](https://semver.org/lang/zh-CN/)。
 
+## [Unreleased]
+
+### Fixed
+
+- 修复明日方舟寻访记录后续翻页失败时丢失已读取记录的问题。
+
 ## [0.1.2] - 2026-12-21
 
 - 支持 MAA 从 SignFlow 获取明日方舟角色和干员练度，无需再次登录森空岛。
