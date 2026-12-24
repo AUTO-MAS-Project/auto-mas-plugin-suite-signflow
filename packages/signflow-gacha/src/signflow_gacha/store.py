@@ -142,6 +142,8 @@ class GachaStore:
         以前任意一条记录不合约束就会让整份存档读写双死：查询 400、合并也
         400，用户除了删文件没有别的出路。现在按条容错，坏记录计入
         ``_skipped``，由下一次合并前备份原件，再写成干净的一份。
+
+        JSON 可解析但 records 结构异常时显式报错，不允许后续合并覆盖原文件。
         """
 
         from auto_mas_core.host.utils import io as _io
@@ -166,7 +168,11 @@ class GachaStore:
             raise
         raw = payload.get("records")
         if not isinstance(raw, list):
-            return []
+            if not payload and not self.path.exists():
+                return []
+            raise ValueError(
+                "抽卡记录存档格式异常：records 必须是列表，原文件已保留，请检查后重试"
+            )
 
         records: list[GachaRecord] = []
         for item in raw:
