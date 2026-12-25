@@ -52,6 +52,7 @@ from pydantic import Field, model_validator
 
 from .clock import local_today
 from .config import SignFields, legacy_fields
+from .messages import text as _text
 
 __all__ = [
     "ActionFields",
@@ -60,31 +61,6 @@ __all__ = [
     "StatusFields",
     "local_today",
 ]
-
-
-def _text(key: str, fallback: str, **params: object) -> str:
-    """读取插件词表；宿主词表未就绪或缺少翻译时退回中文文案。
-
-    TAG 与虚拟字段是同步只读投影，宿主在工具列表与工具页读取它们时不带
-    HTTP 请求上下文之外的翻译参数，因此直接读当前请求语言快照。单元测试
-    与纯插件环境没有宿主词表快照时返回完整键，此时用内置中文兜底，避免
-    界面出现裸键。
-    """
-
-    try:
-        from auto_mas_core.host.core import I18n
-
-        value = I18n.plugin_text("signflow", key)
-    except Exception:
-        value = ""
-    if not value or value == f"plugins.signflow.{key}":
-        value = fallback
-    if params:
-        try:
-            value = value.format(**params)
-        except (KeyError, IndexError, ValueError):
-            return fallback
-    return value
 
 
 class SnapshotFields(ConfigGroup):

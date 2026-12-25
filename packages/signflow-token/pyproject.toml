@@ -3,8 +3,8 @@ requires = ["setuptools>=68", "wheel"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "signflow-token"
-version = "0.1.2"
+name = "auto-mas-signflow-token"
+version = "0.1.3"
 description = "通过扫码、短信或账密获取各游戏社区 Token，凭据仅保存在本机。"
 readme = "README.md"
 requires-python = ">=3.12,<3.13"
@@ -12,7 +12,7 @@ license = "AGPL-3.0-or-later"
 authors = [{ name = "AUTO-MAS Team" }]
 keywords = ["auto-mas-plugin", "auto-mas-id:signflow_token"]
 # 使用 dev6 的 Panel API 2，排除旧版宿主。
-dependencies = ["auto-mas-core==5.10.0b2.dev6", "signflow>=0.1.1,<0.2"]
+dependencies = ["auto-mas-core==5.10.0b2.dev6", "auto-mas-signflow>=0.1.1,<0.2"]
 
 [project.urls]
 Homepage = "https://github.com/AUTO-MAS-Project/auto-mas-plugin-suite-signflow"
