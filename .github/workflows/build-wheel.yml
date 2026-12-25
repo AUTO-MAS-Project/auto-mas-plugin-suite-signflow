@@ -57,6 +57,7 @@ jobs:
         run: |
           for project in packages/signflow packages/signflow-gacha packages/signflow-notes packages/signflow-token; do
             uv build "$project" --out-dir "$GITHUB_WORKSPACE/dist"
+            uv run --no-project --with packaging==25.0 python .github/scripts/check_licenses.py "$project" dist NOTICE.md
           done
           uvx twine@7.0.0 check --strict dist/*
 
