@@ -136,9 +136,10 @@ python -m build --outdir dist packages/signflow
 `CHANGELOG.md` 一起改到同一版本，再打 `vX.Y.Z` 标签推送，`.github/workflows/publish.yml`
 会在一次作业里依次构建四个包，校验元数据后用 PyPI 受信发布统一上传。
 
-首次发布前，仓库维护者需在 PyPI 为 `auto-mas-signflow`、`auto-mas-signflow-notes`、
-`auto-mas-signflow-gacha`、`auto-mas-signflow-token` 各配置一次受信发布者（Environment 填 `pypi`），
-仓库侧不需要保存任何 PyPI 密钥。
+首次发布按 `auto-mas-signflow`、`auto-mas-signflow-notes`、`auto-mas-signflow-gacha`、
+`auto-mas-signflow-token` 的顺序逐个登记 PyPI 受信发布者（工作流 `publish.yml`，Environment 填 `pypi`）。
+先登记核心包再推标签。每个包上传成功后，登记下一个包，在同一次工作流中仅重新运行「发布到 PyPI」作业，
+复用已验收的制品（保留 7 天）。四包齐全后创建 GitHub Release。后续版本一次上传四包，无需重新登记。
 
 四包精确依赖 `auto-mas-core==5.10.0b2.dev6`，已发行的 beta.1 会拒绝安装。请使用已经移除内置签到的新版宿主。同为 dev6 的早期开发快照需要先更新宿主。
 跨版本升级只补装核心和便笺。旧版自动签到开启时恢复签到计划，旧版便笺开启且有可用账号时恢复便笺。单独开启便笺不会开启签到。抽卡与凭据工具按需安装，凭据工具仍需解锁。
