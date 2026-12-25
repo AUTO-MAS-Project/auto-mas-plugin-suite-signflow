@@ -18,10 +18,6 @@ on:
 permissions:
   contents: read
 
-# 正式 dev6 标签用于安装与合规。另用合入 #2641 的提交运行新宿主服务契约检查。
-env:
-  HANDOFF_HOST_SHA: ec4b95f9f402d4f2d716faaba60de6b66b63d2a8
-
 jobs:
   build:
     name: 检查源码并打包
@@ -229,36 +225,18 @@ jobs:
           name: ${{ inputs.artifact_name }}
           path: dist
 
-      - name: 安装锁定的真实宿主环境、验证本次构建的全部 wheel
+      - name: 使用选定的宿主复核四包服务契约与安装后行为
         shell: pwsh
         run: |
           uv sync --locked --group dev --project host
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
           $wheels = @(Get-ChildItem -LiteralPath dist -Filter '*.whl' -File)
           if ($wheels.Count -ne 4) { throw '应恰好下载 4 个已构建的 wheel' }
           uv pip install --no-deps --python host/.venv/Scripts/python.exe $wheels.FullName
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
           $hostRoot = (Resolve-Path host).Path
           $sdkRoot = Join-Path $hostRoot 'plugins/auto_mas_core/src'
           $env:PYTHONPATH = ($hostRoot, $sdkRoot) -join [IO.Path]::PathSeparator
+          & host/.venv/Scripts/python.exe host/scripts/plugin_contracts.py check .
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
           & host/.venv/Scripts/python.exe -m pytest tests -q
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          repository: AUTO-MAS-Project/AUTO-MAS
-          ref: ${{ env.HANDOFF_HOST_SHA }}
-          path: handoff
-          persist-credentials: false
-
-      - name: 使用移除内置签到的宿主复核四包服务契约与交接
-        shell: pwsh
-        run: |
-          uv sync --locked --group dev --project handoff
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          $wheels = @(Get-ChildItem -LiteralPath dist -Filter '*.whl' -File)
-          uv pip install --no-deps --python handoff/.venv/Scripts/python.exe $wheels.FullName
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          $hostRoot = (Resolve-Path handoff).Path
-          $env:PYTHONPATH = ($hostRoot, (Join-Path $hostRoot 'plugins/auto_mas_core/src')) -join [IO.Path]::PathSeparator
-          & handoff/.venv/Scripts/python.exe handoff/scripts/plugin_contracts.py check .
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          & handoff/.venv/Scripts/python.exe -m pytest tests -q
