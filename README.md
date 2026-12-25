@@ -8,10 +8,10 @@ AUTO-MAS 的游戏社区插件集合。游戏社区的能力按「一核心三�
 
 | 目录 | 发行包 | 插件 ID | 作用 |
 | --- | --- | --- | --- |
-| `packages/signflow` | `signflow` | `signflow` | 游戏社区核心插件：签到、账号、平台协议与社区数据门面 |
-| `packages/signflow-notes` | `signflow-notes` | `signflow_notes` | 日常便笺（游戏内体力、委托、派遣等完整内容） |
-| `packages/signflow-gacha` | `signflow-gacha` | `signflow_gacha` | 抽卡记录（首批仅森空岛明日方舟） |
-| `packages/signflow-token` | `signflow-token` | `signflow_token` | Token 获取（扫码 / 短信 / 账密），受神秘入口授权门禁 |
+| `packages/signflow` | `auto-mas-signflow` | `signflow` | 游戏社区核心插件：签到、账号、平台协议与社区数据门面 |
+| `packages/signflow-notes` | `auto-mas-signflow-notes` | `signflow_notes` | 日常便笺（游戏内体力、委托、派遣等完整内容） |
+| `packages/signflow-gacha` | `auto-mas-signflow-gacha` | `signflow_gacha` | 抽卡记录（首批仅森空岛明日方舟） |
+| `packages/signflow-token` | `auto-mas-signflow-token` | `signflow_token` | Token 获取（扫码 / 短信 / 账密），受神秘入口授权门禁 |
 
 附属插件按服务名依赖核心插件，核心插件未启用时它们无法启用：
 
@@ -98,12 +98,13 @@ AUTO-MAS 的游戏社区插件集合。游戏社区的能力按「一核心三�
 直接 `pip install` 四包里的任何一个都会因为解析失败而装不上。
 
 - 常规路径：在 AUTO-MAS 的插件市场里安装。市场目录需要先收录这四个插件；
-  在收录完成前，可以设置环境变量 `AUTO_MAS_PLUGIN_EXTRA_PACKAGES=signflow,signflow-notes,signflow-gacha,signflow-token`，
+  在收录完成前，可以设置环境变量 `AUTO_MAS_PLUGIN_EXTRA_PACKAGES=auto-mas-signflow,auto-mas-signflow-notes,auto-mas-signflow-gacha,auto-mas-signflow-token`，
   让市场按 PyPI 上的同名发行包补出条目。
-- `signflow-token` 在宿主的受控插件名单里（名单由宿主的 `res/plugin_restricted.json`
+- `signflow_token` 在宿主的受控插件名单里（名单由宿主的 `res/plugin_restricted.json`
   或环境变量 `AUTO_MAS_RESTRICTED_PLUGINS` 决定）：没有在「神秘入口」解锁时，市场里
   看不到、装了也启用不了。这是宿主基于发行策略的通用门禁，不是插件故障。
-- 四个包的版本同进同退；`0.1.0` 已用于拆包前的五包树，四包首发从 `0.1.1` 开始。
+- 旧版的 `signflow`、`signflow-notes`、`signflow-gacha` 和 `signflow-token` 在 PyPI 上仍是独立项目。
+  新旧发行包共用相同的导入目录和插件 ID，请勿在同一环境中混装。
 
 ## 源码联调
 
@@ -123,7 +124,7 @@ python -m pip install "build==1.6.1" "twine==7.0.0"
 python -m build --outdir dist packages/signflow
 ```
 
-四个包分别构建、分别发布到 PyPI；附属包通过 `signflow>=0.1.1,<0.2` 依赖核心包。
+四个包分别构建、分别发布到 PyPI；附属包通过 `auto-mas-signflow>=0.1.1,<0.2` 依赖核心包。
 构建产物里已带 `LICENSE`、三语 `i18n/*.json` 与 `py.typed`，可用
 `python -m twine check --strict dist/*` 自检。
 
@@ -135,8 +136,8 @@ python -m build --outdir dist packages/signflow
 `CHANGELOG.md` 一起改到同一版本，再打 `vX.Y.Z` 标签推送，`.github/workflows/publish.yml`
 会在一次作业里依次构建四个包，校验元数据后用 PyPI 受信发布统一上传。
 
-首次发布前，仓库维护者需在 PyPI 为 `signflow`、`signflow-notes`、`signflow-gacha`、
-`signflow-token` 各配置一次受信发布者（Environment 填 `pypi`），
+首次发布前，仓库维护者需在 PyPI 为 `auto-mas-signflow`、`auto-mas-signflow-notes`、
+`auto-mas-signflow-gacha`、`auto-mas-signflow-token` 各配置一次受信发布者（Environment 填 `pypi`），
 仓库侧不需要保存任何 PyPI 密钥。
 
 四包精确依赖 `auto-mas-core==5.10.0b2.dev6`，已发行的 beta.1 会拒绝安装。请使用已经移除内置签到的新版宿主。同为 dev6 的早期开发快照需要先更新宿主。

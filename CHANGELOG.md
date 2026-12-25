@@ -3,6 +3,10 @@
 本仓库遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，
 版本号遵循 [Semantic Versioning](https://semver.org/lang/zh-CN/)。
 
+## [未发布]
+
+- 四个发行包统一使用 `auto-mas-` 前缀，便于插件市场自动发现。插件 ID 和配置路径不变。
+
 ## [0.1.2] - 2026-12-21
 
 - 支持 MAA 从 SignFlow 获取明日方舟角色和干员练度，无需再次登录森空岛。

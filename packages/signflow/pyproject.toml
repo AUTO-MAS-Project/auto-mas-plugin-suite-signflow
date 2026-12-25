@@ -3,7 +3,7 @@ requires = ["setuptools>=68", "wheel"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "signflow"
+name = "auto-mas-signflow"
 version = "0.1.2"
 description = "SignFlow 游戏社区核心插件：账号、平台协议与社区数据门面"
 readme = "README.md"

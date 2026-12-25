@@ -73,10 +73,14 @@ jobs:
           from zipfile import ZipFile
 
           projects = ['packages/signflow', 'packages/signflow-gacha', 'packages/signflow-notes', 'packages/signflow-token']
-          tags = {}
           for directory in projects:
               project = tomllib.loads((Path(directory) / "pyproject.toml").read_text("utf-8"))["project"]
               name, version = project["name"], project["version"]
+              # 发行名带 auto-mas- 前缀，导入包和插件 ID 沿用原有名称。
+              slug = Path(directory).name
+              package_dir = slug.replace("-", "_")
+              if name != f"auto-mas-{slug}" or f"auto-mas-id:{package_dir}" not in project["keywords"]:
+                  raise SystemExit(f"{directory} 的发行名或插件 ID 与套件约定不符")
               prefix = name.replace("-", "_") + "-" + version
               [wheel] = Path("dist").glob(prefix + "-*.whl")
               sdist = Path("dist", prefix + ".tar.gz")
@@ -84,7 +88,6 @@ jobs:
                   members = set(archive.namelist())
                   [metadata] = [p for p in members if p.endswith(".dist-info/METADATA")]
                   wheel_info = BytesParser().parsebytes(archive.read(metadata))
-                  package_dir = name.replace("-", "_")
                   missing_i18n = [
                       f"{package_dir}/i18n/{locale}.json"
                       for locale in ("zh-CN", "en-US", "ja-JP")
@@ -92,9 +95,9 @@ jobs:
                   ]
                   if missing_i18n:
                       raise SystemExit(f"{name} 的 wheel 缺少 i18n 词表：{missing_i18n}")
-                  if name == "signflow" and f"{package_dir}/ui/manifest.json" not in members:
+                  if package_dir == "signflow" and f"{package_dir}/ui/manifest.json" not in members:
                       raise SystemExit("signflow 的 wheel 缺少 ui/manifest.json")
-                  if name == "signflow" and not any(
+                  if package_dir == "signflow" and not any(
                       p.startswith(f"{package_dir}/ui/") and p.endswith((".js", ".css"))
                       for p in members
                   ):
@@ -107,7 +110,7 @@ jobs:
                       raise SystemExit("源码包和 wheel 的发行名、版本必须与 pyproject.toml 一致")
               if os.environ["GITHUB_REF_TYPE"] == "tag" and os.environ["GITHUB_REF_NAME"] != f"v{version}":
                   raise SystemExit(f"{name} 的发布标签必须等于 v{version}")
-          selected = "signflow"
+          selected = "auto-mas-signflow"
           with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
               print(f"package_name={selected}", file=output)
           PYCODE
@@ -171,14 +174,14 @@ jobs:
               if all(spec.contains(version, prereleases=True) for spec in constraints):
                   if candidates.setdefault(version, sha) != sha:
                       raise SystemExit(f"SDK {version} 存在冲突标签")
-          if candidates:
-              hosts = [
-                  {"version": str(v), "sha": candidates[v]}
-                  for v in sorted({min(candidates), max(candidates)})
-              ]
-              print("验收宿主", hosts)
-          else:
-              raise SystemExit(f"找不到满足 {constraints} 的正式 SDK 标签")
+          if not candidates:
+              spec = ", ".join(sorted(map(str, constraints)))
+              raise SystemExit(f"找不到满足 {spec} 的 SDK 标签，请核对声明或主仓同步记录")
+          hosts = [
+              {"version": str(v), "sha": candidates[v]}
+              for v in sorted({min(candidates), max(candidates)})
+          ]
+          print("验收宿主", hosts)
           with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
               print("hosts=" + json.dumps(hosts), file=output)
           PYCODE
