@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "auto-mas-signflow"
-version = "1.0.1"
+version = "1.0.2"
 description = "SignFlow 游戏社区核心插件：账号、平台协议与社区数据门面"
 readme = "README.md"
 requires-python = ">=3.12,<3.13"
@@ -13,7 +13,7 @@ license-files = ["LICENSE", "NOTICE.md"]
 authors = [{ name = "AUTO-MAS Team" }]
 keywords = ["auto-mas-plugin", "auto-mas-id:signflow"]
 # 使用发行 SDK 的 Panel API 2，排除旧版宿主。
-dependencies = ["auto-mas-core==5.10.0b2"]
+dependencies = ["auto-mas-core==5.10.0b3"]
 
 [project.urls]
 Homepage = "https://github.com/AUTO-MAS-Project/auto-mas-plugin-suite-signflow"
