@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "auto-mas-signflow-gacha"
-version = "1.0.1"
+version = "1.0.2"
 description = "记录并展示抽卡结果，首批接入森空岛明日方舟，其他游戏按 tag 分页预留。"
 readme = "README.md"
 requires-python = ">=3.12,<3.13"
@@ -13,7 +13,7 @@ license-files = ["LICENSE", "NOTICE.md"]
 authors = [{ name = "AUTO-MAS Team" }]
 keywords = ["auto-mas-plugin", "auto-mas-id:signflow_gacha"]
 # 使用发行 SDK 的 Panel API 2，排除旧版宿主。
-dependencies = ["auto-mas-core==5.10.0b2", "auto-mas-signflow>=1.0.0,<2"]
+dependencies = ["auto-mas-core==5.10.0b3", "auto-mas-signflow>=1.0.0,<2"]
 
 [project.urls]
 Homepage = "https://github.com/AUTO-MAS-Project/auto-mas-plugin-suite-signflow"
