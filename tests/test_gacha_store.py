@@ -26,6 +26,7 @@ import json
 
 import pytest
 import signflow_gacha.store as store_module
+from signflow_gacha.gacha import GachaFacade
 from signflow_gacha.models import GachaRecord
 from signflow_gacha.store import GachaStore, record_key
 
@@ -164,3 +165,54 @@ def test_load_rejects_newer_archive_and_keeps_backup(tmp_path) -> None:
     with pytest.raises(ValueError, match="更新版本"):
         store.load()
     assert list(tmp_path.glob("gacha.json.broken-*"))
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        {"version": 1, "records": {"old": "preserve-marker"}},
+        {"version": 1, "records": None},
+        {"version": 1, "old": "preserve-marker"},
+        {},
+    ],
+)
+def test_query_rejects_non_list_archive_without_writing(tmp_path, payload):
+    path = tmp_path / "gacha.json"
+    path.write_text(json.dumps(payload), encoding="utf-8")
+    before = path.read_bytes()
+    facade = GachaFacade(GachaStore(path))
+    with pytest.raises(ValueError, match="records"):
+        facade.query("arknights")
+    assert path.read_bytes() == before
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        {"version": 1, "records": {"old": "preserve-marker"}},
+        {"version": 1, "records": None},
+        {"version": 1, "old": "preserve-marker"},
+        {},
+    ],
+)
+def test_merge_rejects_non_list_archive_and_preserves_original(tmp_path, payload):
+    path = tmp_path / "gacha.json"
+    path.write_text(json.dumps(payload), encoding="utf-8")
+    before = path.read_bytes()
+    store = GachaStore(path)
+    with pytest.raises(ValueError, match="records"):
+        try:
+            store.merge([_record()])
+        finally:
+            assert path.read_bytes() == before
+
+
+@pytest.mark.parametrize("existing", [False, True])
+def test_merge_accepts_missing_or_valid_empty_archive(tmp_path, existing):
+    path = tmp_path / "gacha.json"
+    if existing:
+        path.write_text(json.dumps({"version": 1, "records": []}), encoding="utf-8")
+    store = GachaStore(path)
+    assert store.load() == []
+    assert store.merge([_record()]) == 1
+    assert [item.id for item in store.load()] == ["1"]
