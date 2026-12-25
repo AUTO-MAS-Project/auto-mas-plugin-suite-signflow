@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "auto-mas-signflow-gacha"
-version = "1.0.0"
+version = "1.0.1"
 description = "记录并展示抽卡结果，首批接入森空岛明日方舟，其他游戏按 tag 分页预留。"
 readme = "README.md"
 requires-python = ">=3.12,<3.13"
