@@ -3,6 +3,10 @@
 本仓库遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，
 版本号遵循 [Semantic Versioning](https://semver.org/lang/zh-CN/)。
 
+## [1.0.1] - 2026-12-26
+
+- 按更新后的 5.10.0b2 宿主重新验收发行包。
+
 ## [1.0.0] - 2026-12-25
 
 - 适配 AUTO-MAS v5.10.0-beta.2，使用发行 SDK 5.10.0b2。
