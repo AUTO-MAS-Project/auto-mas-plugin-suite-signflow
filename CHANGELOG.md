@@ -3,6 +3,13 @@
 本仓库遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，
 版本号遵循 [Semantic Versioning](https://semver.org/lang/zh-CN/)。
 
+## [Unreleased]
+
+### Fixed
+
+- 修复明日方舟寻访记录后续翻页失败时丢失已读取记录的问题。
+- 修复抽卡记录存档 records 结构异常时合并覆盖原文件的问题。
+
 ## [1.0.3] - 2026-12-26
 
 - 核心、便笺、抽卡和凭据工具四个包同步适配 AUTO-MAS v5.10.0-beta.4。

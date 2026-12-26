@@ -136,26 +136,19 @@ class GachaStore:
             return None
         return target
 
-    def load(self) -> list[GachaRecord]:
-        """读取全部记录；单条坏记录跳过，存档不存在时返回空列表。
-
-        以前任意一条记录不合约束就会让整份存档读写双死：查询 400、合并也
-        400，用户除了删文件没有别的出路。现在按条容错，坏记录计入
-        ``_skipped``，由下一次合并前备份原件，再写成干净的一份。
-        """
-
+    def _read_raw_records(self, *, backup_bad_json: bool) -> list[object]:
         from auto_mas_core.host.utils import io as _io
 
-        self._skipped = 0
         try:
             payload = _io.read_dict_file(self.path)
         except _io.ConfigCorruptedError:
             # 连 JSON 都解析不了：留备份后按空档继续，避免抽卡功能被一份
             # 手工改坏的文件永久拖死。备份失败时也继续，原件仍在原处。
-            backup = self._backup()
-            logger.warning(
-                f"抽卡记录存档无法解析，已备份到 {backup.name if backup else '（备份失败）'}，本次按空档读取"
-            )
+            if backup_bad_json:
+                backup = self._backup()
+                logger.warning(
+                    f"抽卡记录存档无法解析，已备份到 {backup.name if backup else '（备份失败）'}，本次按空档读取"
+                )
             return []
         try:
             payload = _upgrade(payload)
@@ -166,8 +159,30 @@ class GachaStore:
             raise
         raw = payload.get("records")
         if not isinstance(raw, list):
-            return []
+            if not payload and not self.path.exists():
+                return []
+            raise ValueError(
+                "抽卡记录存档格式异常：records 必须是列表，原文件已保留，请检查 data/signflow/gacha.json 后重试"
+            )
 
+        return raw
+
+    def check_mergeable(self) -> None:
+        """预检会阻止合并的存档结构；不提前处理可恢复的 JSON 损坏。"""
+        self._read_raw_records(backup_bad_json=False)
+
+    def load(self) -> list[GachaRecord]:
+        """读取全部记录；单条坏记录跳过，存档不存在时返回空列表。
+
+        以前任意一条记录不合约束就会让整份存档读写双死：查询 400、合并也
+        400，用户除了删文件没有别的出路。现在按条容错，坏记录计入
+        ``_skipped``，由下一次合并前备份原件，再写成干净的一份。
+
+        JSON 可解析但 records 结构异常时显式报错，不允许后续合并覆盖原文件。
+        """
+
+        self._skipped = 0
+        raw = self._read_raw_records(backup_bad_json=True)
         records: list[GachaRecord] = []
         for item in raw:
             try:
