@@ -950,6 +950,7 @@ async def fetch_skland_bindings(
     cred: str,
     sign_token: str,
     app_code: str,
+    ungrouped_filter: Callable[[dict[str, object]], bool] | None = None,
     device_id: str = "",
     proxy: str | httpx.Proxy | None = None,
 ) -> list[dict[str, object]]:
@@ -971,15 +972,19 @@ async def fetch_skland_bindings(
         binding_groups = data
     elif isinstance(data, dict):
         binding_groups = data.get("list")
-        if binding_groups is None and data.get("appCode"):
+        if binding_groups is None and (data.get("appCode") or data.get("app_code")):
             binding_groups = [data]
-        elif binding_groups is None and isinstance(data.get("bindingList"), list):
-            # 兼容部分版本直接返回单个 app 的绑定列表。
-            binding_groups = [{"appCode": app_code, "bindingList": data["bindingList"]}]
-        elif binding_groups is None and isinstance(data.get("binding_list"), list):
-            binding_groups = [
-                {"appCode": app_code, "binding_list": data["binding_list"]}
-            ]
+        elif binding_groups is None:
+            # 旧版可能直接返回无游戏标识的列表，只有这种情况需要调用方判断归属。
+            for key in ("bindingList", "binding_list"):
+                entries = data.get(key)
+                if isinstance(entries, list):
+                    return [
+                        entry
+                        for entry in entries
+                        if isinstance(entry, dict)
+                        and (ungrouped_filter is None or ungrouped_filter(entry))
+                    ]
     else:
         binding_groups = None
     if not isinstance(binding_groups, list):

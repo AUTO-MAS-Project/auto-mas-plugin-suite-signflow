@@ -116,6 +116,27 @@ def test_role_and_progression_only_expose_bound_game_data(arknights):
     skland.fetch_skland_player_info.assert_awaited_once()
 
 
+def test_grouped_arknights_binding_with_empty_roles_keeps_progression(arknights):
+    service, _ = arknights
+    skland.fetch_skland_binding_payload.return_value = {
+        "data": {
+            "list": [
+                {
+                    "appCode": "arknights",
+                    "bindingList": [{"uid": "123", "nickName": "A", "roles": []}],
+                },
+                {"appCode": "endfield", "bindingList": [{"uid": "456", "roles": []}]},
+            ]
+        }
+    }
+
+    assert asyncio.run(service.progression("one", "123", force=True))
+    assert asyncio.run(service.roles()) == [
+        {"account_uid": "one", "game_uid": "123", "name": "A"}
+    ]
+    assert asyncio.run(service.progression("one", "456")) is None
+
+
 def test_manual_fallback_does_not_allow_execution_with_stale_data(arknights):
     service, facade = arknights
     snapshot = asyncio.run(service.progression("one", "123"))
