@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "auto-mas-signflow-notes"
-version = "1.0.2"
+version = "1.0.3"
 description = "在游戏社区页面补充展示各游戏日常便笺的完整内容，不干扰 AUTO-MAS 自带的活动展示。"
 readme = "README.md"
 requires-python = ">=3.12,<3.13"
@@ -13,7 +13,7 @@ license-files = ["LICENSE", "NOTICE.md"]
 authors = [{ name = "AUTO-MAS Team" }]
 keywords = ["auto-mas-plugin", "auto-mas-id:signflow_notes"]
 # 使用发行 SDK 的 Panel API 2，排除旧版宿主。
-dependencies = ["auto-mas-core==5.10.0b3", "auto-mas-signflow>=1.0.0,<2"]
+dependencies = ["auto-mas-core==5.10.0b4", "auto-mas-signflow>=1.0.0,<2"]
 
 [project.urls]
 Homepage = "https://github.com/AUTO-MAS-Project/auto-mas-plugin-suite-signflow"
