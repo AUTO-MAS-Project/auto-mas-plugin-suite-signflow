@@ -3,6 +3,10 @@
 本仓库遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，
 版本号遵循 [Semantic Versioning](https://semver.org/lang/zh-CN/)。
 
+## [1.0.4] - 2026-12-27
+
+- 支持从 5.10.0-beta.4 起的 AUTO-MAS 5.10 系列版本。
+
 ## [1.0.3] - 2026-12-26
 
 - 核心、便笺、抽卡和凭据工具四个包同步适配 AUTO-MAS v5.10.0-beta.4。
