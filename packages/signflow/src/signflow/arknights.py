@@ -50,17 +50,21 @@ class _AccountCache:
     progress: dict[str, _Entry] = field(default_factory=dict)
 
 
+def _is_arknights_binding(entry: dict[str, object]) -> bool:
+    """仅在缺少游戏分组时排除终末地角色。明日方舟分组也会返回空 roles。"""
+
+    return not (
+        entry.get("roleId")
+        or entry.get("role_id")
+        or isinstance(entry.get("roles"), list)
+    )
+
+
 def _roles(bindings: list[dict[str, object]]) -> dict[str, str]:
-    """无 appCode 的列表也可能混有终末地角色，不能把 userId 当游戏 UID。"""
+    """只取游戏 UID，不能把 userId 当游戏 UID。"""
 
     result = {}
     for entry in bindings:
-        if (
-            entry.get("roleId")
-            or entry.get("role_id")
-            or isinstance(entry.get("roles"), list)
-        ):
-            continue
         uid = str(entry.get("uid") or "").strip()
         if uid.isascii() and uid.isdecimal():
             name = entry.get("nickName") or entry.get("nickname") or entry.get("name")
@@ -150,6 +154,7 @@ class ArknightsService:
                     cred=credential["cred"],
                     sign_token=credential["token"],
                     app_code="arknights",
+                    ungrouped_filter=_is_arknights_binding,
                     device_id=device_id,
                     proxy=proxy,
                 )
