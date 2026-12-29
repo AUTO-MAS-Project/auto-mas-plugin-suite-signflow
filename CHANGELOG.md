@@ -3,6 +3,10 @@
 本仓库遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，
 版本号遵循 [Semantic Versioning](https://semver.org/lang/zh-CN/)。
 
+## [1.0.5] - 2026-12-29
+
+- 修复部分已绑定森空岛的账号无法同步《明日方舟》干员练度的问题。
+
 ## [1.0.4] - 2026-12-27
 
 - 支持从 5.10.0-beta.4 起的 AUTO-MAS 5.10 系列版本。
