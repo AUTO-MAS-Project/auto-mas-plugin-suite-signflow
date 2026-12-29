@@ -156,6 +156,8 @@ jobs:
 
   publish:
     name: 发布到 PyPI
+    outputs:
+      complete: ${{ steps.plan.outputs.complete }}
     needs: [build-wheel, verify]
     if: >-
       github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') &&
@@ -173,15 +175,69 @@ jobs:
           artifact-ids: ${{ needs.build-wheel.outputs.artifact_id }}
           merge-multiple: true
           path: dist
+      - name: 核对 PyPI 已上传的文件并选择本批制品
+        id: plan
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import hashlib
+          import json
+          import os
+          import shutil
+          from pathlib import Path
+          from urllib.error import HTTPError
+          from urllib.request import urlopen
+
+          dist = Path("dist")
+          upload = Path("upload")
+          upload.mkdir()
+          pending = []
+          first_publish = False
+          for suffix in ("", "-notes", "-gacha", "-token"):
+              name = "auto-mas-signflow" + suffix
+              (wheel,) = dist.glob(name.replace("-", "_") + "-*.whl")
+              version = wheel.name.split("-")[1]
+              source = dist / f"{name.replace('-', '_')}-{version}.tar.gz"
+              if not source.is_file():
+                  raise SystemExit(f"缺少 {source}")
+              files = {p.name: p for p in (wheel, source)}
+              try:
+                  with urlopen(f"https://pypi.org/pypi/{name}/json", timeout=20) as response:
+                      published = json.load(response)["releases"].get(version, [])
+              except HTTPError as error:
+                  if error.code != 404:
+                      raise
+                  first_publish = True
+                  published = []
+              for item in published:
+                  path = files.pop(item["filename"], None)
+                  if not path or item["yanked"] or hashlib.sha256(path.read_bytes()).hexdigest() != item["digests"]["sha256"]:
+                      raise SystemExit(f"{name} {version} 已有文件被撤回或与验收产物不符，停止上传")
+              if files:
+                  pending.append((name, list(files.values())))
+
+          # 同一仓库的首发按登记顺序进行。已有四个项目时仍一次发布全部更新。
+          batch = pending[:1] if first_publish else pending
+          for name, files in batch:
+              print("本次上传", name)
+              for path in files:
+                  shutil.copyfile(path, upload / path.name)
+          if len(batch) < len(pending):
+              print("本次上传成功后请登记并重跑发布作业：", pending[len(batch)][0])
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
+              print("upload=" + str(bool(batch)).lower(), file=output)
+              print("complete=" + str(len(batch) == len(pending)).lower(), file=output)
+          PY
       - name: 使用 Trusted Publishing 上传
+        if: steps.plan.outputs.upload == 'true'
         uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
         with:
-          # 允许重跑中断的四包发布。
-          skip-existing: true
+          packages-dir: upload/
 
   publish-release:
     name: 创建 GitHub Release 并附 wheel
     needs: [build-wheel, publish]
+    if: needs.publish.outputs.complete == 'true'
     runs-on: ubuntu-latest
     permissions:
       contents: write

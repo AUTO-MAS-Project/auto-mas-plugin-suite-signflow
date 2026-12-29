@@ -7,9 +7,9 @@ SignFlow 是 AUTO-MAS 的游戏社区核心插件。它把账号、平台协议�
 
 | 附属插件 | 发行包 | 作用 |
 | --- | --- | --- |
-| 日常便笺 | `signflow-notes` | 游戏内日常便笺（体力、委托、派遣等） |
-| 抽卡记录 | `signflow-gacha` | 抽卡记录（首批仅明日方舟） |
-| Token 获取 | `signflow-token` | 扫码 / 短信 / 账密获取社区 Token |
+| 日常便笺 | `auto-mas-signflow-notes` | 游戏内日常便笺（体力、委托、派遣等） |
+| 抽卡记录 | `auto-mas-signflow-gacha` | 抽卡记录（首批仅明日方舟） |
+| Token 获取 | `auto-mas-signflow-token` | 扫码 / 短信 / 账密获取社区 Token |
 
 本插件对外提供服务名如下，附属插件按需声明，未启用本插件时它们无法启用：
 

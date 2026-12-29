@@ -38,6 +38,7 @@ from .config import (
     is_default_sign_fields,
     sign_fields_values,
 )
+from .messages import text as _text
 from .reports import ReportStore
 from .schedule import SignScheduler, fallback_after_sign
 from .sign import SignFacade
@@ -395,7 +396,9 @@ class Plugin(SignFlowRoutes, ToolPlugin):
                 await run_lock.acquire()
             else:
                 if run_lock.locked():
-                    raise SignInBusy("游戏社区签到正在执行，请稍后重试")
+                    raise SignInBusy(
+                        _text("api.signInBusy", "游戏社区签到正在执行，请稍后重试")
+                    )
                 await run_lock.acquire()
             try:
                 sign_kwargs: dict[str, object] = {}

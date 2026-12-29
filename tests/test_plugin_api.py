@@ -294,6 +294,52 @@ class _SignServices:
         return self._run
 
 
+@pytest.mark.parametrize(
+    ("locale", "expected"),
+    [
+        ("zh-CN", "游戏社区签到正在执行，请稍后重试"),
+        ("en-US", "A community check-in is already running. Try again later."),
+        (
+            "ja-JP",
+            "コミュニティのチェックインを実行中です。しばらくしてから再試行してください。",
+        ),
+        (None, "游戏社区签到正在执行，请稍后重试"),
+    ],
+)
+@pytest.mark.asyncio
+async def test_manual_sign_while_busy_uses_request_locale(
+    monkeypatch, locale, expected
+):
+    import json
+    from importlib.resources import files
+
+    from auto_mas_core.host.core import I18n
+    from signflow.plugin import Plugin
+
+    messages = (
+        json.loads((files("signflow") / "i18n" / f"{locale}.json").read_text("utf-8"))
+        if locale
+        else {}
+    )
+    monkeypatch.setattr(
+        I18n,
+        "plugin_text",
+        lambda name, key: messages.get(
+            f"plugins.{name}.{key}", f"plugins.{name}.{key}"
+        ),
+    )
+    plugin = object.__new__(Plugin)
+    plugin._run_lock = asyncio.Lock()
+    services = _SignServices([])
+    services._run = plugin.run_sign_in
+    _patch_services(monkeypatch, services)
+
+    async with plugin._run_lock:
+        result = await post_sign_run()
+        assert plugin._run_lock.locked()
+    assert (result.code, result.status, result.message) == (409, "error", expected)
+
+
 def test_sign_run_message_does_not_drop_skipped_rows(monkeypatch):
     """弹窗文案要和面板分档一致：跳过、待验证单列，数字能对上总数。"""
 

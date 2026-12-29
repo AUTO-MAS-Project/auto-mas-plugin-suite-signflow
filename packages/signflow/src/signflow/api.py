@@ -41,6 +41,7 @@ from fastapi import HTTPException, Request
 from pydantic import BaseModel, Field, SecretStr, ValidationError
 
 from .clock import local_today
+from .messages import text as _text
 
 __all__ = ["SignFlowRoutes", "require_host_ui", "require_unlocked"]
 
@@ -60,7 +61,7 @@ class OutBase(BaseModel):
 
     code: int = 200
     status: str = "success"
-    message: str = "操作成功"
+    message: str = Field(default_factory=lambda: _text("api.ok", "操作成功"))
 
 
 # ──────────────── 本机工具面板鉴权与写锁 ────────────────
@@ -76,14 +77,18 @@ def _local_tool_proof_ok(activation: str, page: str, proof: str) -> bool:
 
     mounted = getattr(Plugin, "mounted_frontend", None)
     if not callable(mounted):
-        raise HTTPException(status_code=503, detail=_MOUNT_STATE_UNKNOWN)
+        raise HTTPException(
+            status_code=503, detail=_text("api.mountUnavailable", _MOUNT_STATE_UNKNOWN)
+        )
     try:
         frontend = mounted(_PLUGIN_ID)
     except HTTPException:
         raise
     except Exception as error:
         logger.opt(exception=True).warning("读取 SignFlow 面板挂载状态失败")
-        raise HTTPException(status_code=503, detail=_MOUNT_STATE_UNKNOWN) from error
+        raise HTTPException(
+            status_code=503, detail=_text("api.mountUnavailable", _MOUNT_STATE_UNKNOWN)
+        ) from error
     if frontend is None or activation != getattr(frontend, "activation_id", ""):
         return False
     bindings = getattr(frontend, "bindings", ()) or ()
@@ -107,11 +112,15 @@ def require_host_ui(request: Request) -> None:
 
     client = request.client
     if client is None or client.host not in _LOCAL_HOSTS:
-        raise HTTPException(status_code=403, detail="此接口只允许本机调用")
+        raise HTTPException(
+            status_code=403, detail=_text("api.localOnly", "此接口只允许本机调用")
+        )
 
     origin = request.headers.get("origin", "")
     if origin and urlsplit(origin).hostname not in _LOCAL_HOSTS:
-        raise HTTPException(status_code=403, detail="请求来源不受信任")
+        raise HTTPException(
+            status_code=403, detail=_text("api.untrustedOrigin", "请求来源不受信任")
+        )
 
     provider = request.headers.get("x-plugin-ui-provider", "")
     activation = request.headers.get("x-plugin-ui-activation", "")
@@ -124,7 +133,9 @@ def require_host_ui(request: Request) -> None:
         or not proof
         or not _local_tool_proof_ok(activation, page, proof)
     ):
-        raise HTTPException(status_code=403, detail=_TOOL_PANEL_DENIED)
+        raise HTTPException(
+            status_code=403, detail=_text("api.localPanelOnly", _TOOL_PANEL_DENIED)
+        )
 
 
 async def _write_lock_reason(services: Any) -> str:
@@ -137,7 +148,9 @@ async def _write_lock_reason(services: Any) -> str:
     get = getattr(services, "get", None)
     service = get("signflow.community.writable") if callable(get) else None
     if service is None:
-        raise HTTPException(status_code=503, detail=_LOCK_STATE_UNKNOWN)
+        raise HTTPException(
+            status_code=503, detail=_text("api.lockUnavailable", _LOCK_STATE_UNKNOWN)
+        )
     try:
         reason = service()
         if isawaitable(reason):
@@ -146,7 +159,9 @@ async def _write_lock_reason(services: Any) -> str:
         raise
     except Exception as error:
         logger.opt(exception=True).warning("读取 SignFlow 写锁状态失败")
-        raise HTTPException(status_code=503, detail=_LOCK_STATE_UNKNOWN) from error
+        raise HTTPException(
+            status_code=503, detail=_text("api.lockUnavailable", _LOCK_STATE_UNKNOWN)
+        ) from error
     return str(reason or "")
 
 
@@ -159,21 +174,33 @@ async def require_unlocked(services: Any) -> None:
 
 
 def _validation_message(error: ValidationError) -> str:
-    """把 Pydantic 校验错误压成一句面板可直接展示的中文提示。"""
+    """把 Pydantic 校验错误压成一句面板可直接展示的本地化提示。"""
 
     problems: list[str] = []
     for item in error.errors():
         location = item.get("loc") or ("",)
-        field = ".".join(str(part) for part in location) or "请求体"
+        field = ".".join(str(part) for part in location) or _text("api.body", "请求体")
         kind = str(item.get("type", ""))
         if kind == "missing":
-            problems.append(f"缺少参数 {field}")
+            problems.append(
+                _text("api.missingParameter", "缺少参数 {field}", field=field)
+            )
         elif kind == "extra_forbidden":
-            problems.append(f"包含未知参数 {field}")
+            problems.append(
+                _text("api.unknownParameter", "包含未知参数 {field}", field=field)
+            )
         else:
-            problems.append(f"{field} 格式不正确")
+            problems.append(
+                _text("api.badParameter", "{field} 格式不正确", field=field)
+            )
     unique = list(dict.fromkeys(problems))
-    return "请求参数不合法：" + "；".join(unique or ["请检查提交内容"])
+    return _text(
+        "api.invalidParameters",
+        "请求参数不合法：{details}",
+        details=_text("api.validationSeparator", "；").join(
+            unique or [_text("api.checkBody", "请检查提交内容")]
+        ),
+    )
 
 
 async def _json_body(
@@ -188,17 +215,25 @@ async def _json_body(
     try:
         raw = await request.body()
     except Exception as error:
-        raise HTTPException(status_code=400, detail="请求体读取失败") from error
+        raise HTTPException(
+            status_code=400, detail=_text("api.bodyRead", "请求体读取失败")
+        ) from error
     if not raw or not raw.strip():
         if default is not None:
             return default
-        raise HTTPException(status_code=400, detail="缺少请求体")
+        raise HTTPException(
+            status_code=400, detail=_text("api.bodyMissing", "缺少请求体")
+        )
     try:
         payload = json.loads(raw)
     except ValueError as error:
-        raise HTTPException(status_code=400, detail="请求体不是有效的 JSON") from error
+        raise HTTPException(
+            status_code=400, detail=_text("api.bodyJson", "请求体不是有效的 JSON")
+        ) from error
     if not isinstance(payload, dict):
-        raise HTTPException(status_code=400, detail="请求体需为 JSON 对象")
+        raise HTTPException(
+            status_code=400, detail=_text("api.bodyObject", "请求体需为 JSON 对象")
+        )
     try:
         return model.model_validate(payload)
     except ValidationError as error:
@@ -606,7 +641,7 @@ async def _token_supports_account_uid(services: Any) -> bool:
 def _gacha_service(services: Any, name: str):
     """按服务名取抽卡插件的能力。"""
 
-    return _service(services, name, "抽卡记录插件未启用")
+    return _service(services, name, _text("api.gachaDisabled", "抽卡记录插件未启用"))
 
 
 def _cookie_acquire(services: Any) -> tuple[object | None, int, str]:
@@ -615,10 +650,10 @@ def _cookie_acquire(services: Any) -> tuple[object | None, int, str]:
     get = getattr(services, "get", None)
     service = get("signflow.cookie") if callable(get) else None
     if service is None:
-        return None, 400, "Cookie 获取插件未启用"
+        return None, 400, _text("api.cookieDisabled", "Cookie 获取插件未启用")
     acquire = getattr(service, "acquire", service)
     if not callable(acquire):
-        return None, 500, "Cookie 获取插件不可用"
+        return None, 500, _text("api.cookieUnavailable", "Cookie 获取插件不可用")
     return acquire, 0, ""
 
 
@@ -644,9 +679,13 @@ async def _cookie_capability(services: Any) -> tuple[set[str] | None, str]:
     except Exception as error:  # noqa: BLE001 - 第三方插件字段声明失败按不可用处理
         # 不记录第三方异常文本，避免把插件调试信息里的敏感内容带进日志。
         logger.warning(f"Cookie 获取插件字段清单读取失败：{error.__class__.__name__}")
-        return set(), "Cookie 获取插件字段清单不可用"
+        return set(), _text(
+            "api.cookieFieldsUnavailable", "Cookie 获取插件字段清单不可用"
+        )
     if not isinstance(declared, (list, tuple, set)):
-        return set(), "Cookie 获取插件字段清单不可用"
+        return set(), _text(
+            "api.cookieFieldsUnavailable", "Cookie 获取插件字段清单不可用"
+        )
     return {str(item) for item in declared} & allowed, ""
 
 
@@ -686,14 +725,14 @@ def _community_facade(plugin: Any):
             facade = accessor()
         except Exception:
             logger.opt(exception=True).warning("取社区账号门面失败")
-            return None, "游戏社区核心插件未就绪"
+            return None, _text("api.coreNotReady", "游戏社区核心插件未就绪")
         if facade is None:
-            return None, "游戏社区核心插件未就绪"
+            return None, _text("api.coreNotReady", "游戏社区核心插件未就绪")
         return facade, ""
     service, reason = _service(
         getattr(plugin, "services", None),
         "signflow.community",
-        "游戏社区核心插件未启用",
+        _text("api.coreDisabled", "游戏社区核心插件未启用"),
     )
     if service is None:
         return None, reason
@@ -701,7 +740,7 @@ def _community_facade(plugin: Any):
         return service(), ""
     except Exception:
         logger.opt(exception=True).warning("取社区账号门面失败")
-        return None, "游戏社区核心插件未就绪"
+        return None, _text("api.coreNotReady", "游戏社区核心插件未就绪")
 
 
 def _account_out(account) -> AccountOut:
@@ -725,20 +764,22 @@ def _empty_sign_message(plugin: Any, force: bool) -> str:
     """空轮次不覆盖上一轮报告，也不把空结果当作成功。"""
     facade, reason = _community_facade(plugin)
     if facade is None:
-        return f"未执行签到：{reason}"
+        return _text("api.notRun", "未执行签到：{reason}", reason=reason)
     accounts = facade.accounts()
     if not accounts:
-        return "请先添加社区账号并填写凭据"
+        return _text("api.addAccount", "请先添加社区账号并填写凭据")
     enabled = [account for account in accounts if account.enabled]
     if not enabled:
-        return "全部社区账号均已停用"
+        return _text("api.allDisabled", "全部社区账号均已停用")
     configured = [account for account in enabled if any(account.tokens.values())]
     if not configured:
-        return "已启用的账号均未填写凭据"
+        return _text("api.noCredentials", "已启用的账号均未填写凭据")
     today = local_today()
     if not force and all(a.last_signed_on == today for a in configured):
-        return "今日已全部签到，如需重试请使用强制签到"
-    return "本轮没有产生签到结果，请检查游戏开关、凭据和最近签到记录"
+        return _text("api.alreadyComplete", "今日已全部签到，如需重试请使用强制签到")
+    return _text(
+        "api.noResults", "本轮没有产生签到结果，请检查游戏开关、凭据和最近签到记录"
+    )
 
 
 class SignInBusy(ValueError):
@@ -764,7 +805,9 @@ class SignFlowRoutes:
         payload = await _json_body(request, NotesQueryIn, default=NotesQueryIn())
 
         service, reason = _service(
-            self.services, "signflow.notes", "日常便笺插件未启用"
+            self.services,
+            "signflow.notes",
+            _text("api.notesDisabled", "日常便笺插件未启用"),
         )
         if service is None:
             return NotesQueryOut(code=400, status="error", message=reason)
@@ -778,9 +821,16 @@ class SignFlowRoutes:
             return NotesQueryOut(code=400, status="error", message=str(error))
         except Exception:
             logger.opt(exception=True).warning("日常便笺查询失败")
-            return NotesQueryOut(code=500, status="error", message="日常便笺查询失败")
+            return NotesQueryOut(
+                code=500,
+                status="error",
+                message=_text("api.notesQuery", "日常便笺查询失败"),
+            )
 
-        return NotesQueryOut(message=f"共 {len(data)} 条日常便笺", data=list(data))
+        return NotesQueryOut(
+            message=_text("api.notesCount", "共 {count} 条日常便笺", count=len(data)),
+            data=list(data),
+        )
 
     @plugin_route("/metadata", methods=["GET"], local_tool=True)
     async def get_metadata(self, request: Request) -> MetadataOut:
@@ -831,7 +881,9 @@ class SignFlowRoutes:
             "cookie": "ready" if cookie_ready else "unavailable",
         }
         return MetadataOut(
-            message="能力清单已加载", credentials=credentials, features=features
+            message=_text("api.loadedMetadata", "能力清单已加载"),
+            credentials=credentials,
+            features=features,
         )
 
     @plugin_route("/cookie/acquire", methods=["POST"], local_tool=True)
@@ -853,7 +905,9 @@ class SignFlowRoutes:
         field = str(payload.field or "").strip()
         if field not in allowed:
             return CookieAcquireOut(
-                code=400, status="error", message="不支持的凭据类型"
+                code=400,
+                status="error",
+                message=_text("api.unsupportedCredential", "不支持的凭据类型"),
             )
 
         acquire, error_code, error_message = _cookie_acquire(self.services)
@@ -868,7 +922,9 @@ class SignFlowRoutes:
         effective_fields = allowed if declared_fields is None else declared_fields
         if field not in effective_fields:
             return CookieAcquireOut(
-                code=400, status="error", message="Cookie 获取插件不支持该凭据"
+                code=400,
+                status="error",
+                message=_text("api.cookieUnsupported", "Cookie 获取插件不支持该凭据"),
             )
 
         try:
@@ -880,7 +936,9 @@ class SignFlowRoutes:
             # 异常消息里可能夹带 Cookie/请求头，只能保留异常类型。
             logger.warning(f"获取 Cookie 失败：{error.__class__.__name__}")
             return CookieAcquireOut(
-                code=500, status="error", message="获取 Cookie 失败，请稍后重试"
+                code=500,
+                status="error",
+                message=_text("api.cookieFailed", "获取 Cookie 失败，请稍后重试"),
             )
 
         values: dict[str, str] = {}
@@ -895,14 +953,22 @@ class SignFlowRoutes:
                 values[field] = value
         else:
             return CookieAcquireOut(
-                code=500, status="error", message="Cookie 获取插件返回格式无效"
+                code=500,
+                status="error",
+                message=_text("api.cookieInvalidFormat", "Cookie 获取插件返回格式无效"),
             )
         if field not in values:
             return CookieAcquireOut(
-                code=400, status="error", message="未获取到该凭据，请稍后重试"
+                code=400,
+                status="error",
+                message=_text("api.credentialMissing", "未获取到该凭据，请稍后重试"),
             )
 
-        return CookieAcquireOut(message="Cookie 已获取", field=field, values=values)
+        return CookieAcquireOut(
+            message=_text("api.cookieAcquired", "Cookie 已获取"),
+            field=field,
+            values=values,
+        )
 
     @plugin_route("/gacha/games", methods=["GET"], local_tool=True)
     async def get_gacha_games(self, request: Request) -> GachaGamesOut:
@@ -919,10 +985,15 @@ class SignFlowRoutes:
         except Exception:
             logger.opt(exception=True).warning("抽卡游戏列表读取失败")
             return GachaGamesOut(
-                code=500, status="error", message="抽卡游戏列表读取失败"
+                code=500,
+                status="error",
+                message=_text("api.gachaList", "抽卡游戏列表读取失败"),
             )
 
-        return GachaGamesOut(message=f"共 {len(games)} 个游戏已支持", games=list(games))
+        return GachaGamesOut(
+            message=_text("api.gameCount", "共 {count} 个游戏已支持", count=len(games)),
+            games=list(games),
+        )
 
     @plugin_route("/gacha/query", methods=["POST"], local_tool=True)
     async def query_gacha_records(self, request: Request) -> GachaQueryOut:
@@ -948,10 +1019,16 @@ class SignFlowRoutes:
             return GachaQueryOut(code=400, status="error", message=str(error))
         except Exception:
             logger.opt(exception=True).warning("抽卡记录查询失败")
-            return GachaQueryOut(code=500, status="error", message="抽卡记录查询失败")
+            return GachaQueryOut(
+                code=500,
+                status="error",
+                message=_text("api.gachaQuery", "抽卡记录查询失败"),
+            )
 
         return GachaQueryOut(
-            message=f"共 {result.get('total', 0)} 条抽卡记录",
+            message=_text(
+                "api.gachaCount", "共 {count} 条抽卡记录", count=result.get("total", 0)
+            ),
             data=list(result.get("data") or []),
             total=int(result.get("total") or 0),
             players=list(result.get("players") or []),
@@ -987,7 +1064,11 @@ class SignFlowRoutes:
             return GachaFetchOut(code=400, status="error", message=str(error))
         except Exception:
             logger.opt(exception=True).warning("抽卡记录读取失败")
-            return GachaFetchOut(code=500, status="error", message="抽卡记录读取失败")
+            return GachaFetchOut(
+                code=500,
+                status="error",
+                message=_text("api.gachaFetch", "抽卡记录读取失败"),
+            )
 
         warnings = list(result.get("warnings") or [])
         added = int(result.get("added") or 0)
@@ -995,7 +1076,12 @@ class SignFlowRoutes:
         return GachaFetchOut(
             code=200,
             status="partial" if warnings else "success",
-            message=f"读取 {fetched} 条，新增 {added} 条",
+            message=_text(
+                "api.gachaAdded",
+                "读取 {fetched} 条，新增 {added} 条",
+                fetched=fetched,
+                added=added,
+            ),
             added=added,
             fetched=fetched,
             warnings=warnings,
@@ -1009,7 +1095,9 @@ class SignFlowRoutes:
         payload = await _json_body(request, TokenStatusIn, default=TokenStatusIn())
 
         service, reason = _service(
-            self.services, "signflow.token", "Token 获取插件未启用"
+            self.services,
+            "signflow.token",
+            _text("api.tokenDisabled", "Token 获取插件未启用"),
         )
         if service is None:
             return TokenStatusOut(code=400, status="error", message=reason)
@@ -1020,9 +1108,16 @@ class SignFlowRoutes:
             return TokenStatusOut(code=400, status="error", message=str(error))
         except Exception:
             logger.opt(exception=True).warning("凭据状态盘点失败")
-            return TokenStatusOut(code=500, status="error", message="凭据状态盘点失败")
+            return TokenStatusOut(
+                code=500,
+                status="error",
+                message=_text("api.credentialStatus", "凭据状态盘点失败"),
+            )
 
-        return TokenStatusOut(message=f"共 {len(data)} 个账号组", data=list(data))
+        return TokenStatusOut(
+            message=_text("api.groupsCount", "共 {count} 个账号组", count=len(data)),
+            data=list(data),
+        )
 
     @plugin_route("/token/refresh", methods=["POST"], local_tool=True)
     async def refresh_token_credential(self, request: Request) -> TokenRefreshOut:
@@ -1033,7 +1128,9 @@ class SignFlowRoutes:
         payload = await _json_body(request, TokenRefreshIn)
 
         service, reason = _service(
-            self.services, "signflow.token.refresh", "Token 获取插件未启用"
+            self.services,
+            "signflow.token.refresh",
+            _text("api.tokenDisabled", "Token 获取插件未启用"),
         )
         if service is None:
             return TokenRefreshOut(code=400, status="error", message=reason)
@@ -1045,14 +1142,23 @@ class SignFlowRoutes:
             return TokenRefreshOut(code=400, status="error", message=str(error))
         except Exception:
             logger.opt(exception=True).warning("凭据刷新失败")
-            return TokenRefreshOut(code=500, status="error", message="凭据刷新失败")
+            return TokenRefreshOut(
+                code=500,
+                status="error",
+                message=_text("api.credentialRefresh", "凭据刷新失败"),
+            )
 
         items = list(result.get("items") or [])
         failed = [item for item in items if not item.get("refreshed")]
         return TokenRefreshOut(
             code=200,
             status="partial" if failed else "success",
-            message=f"共刷新 {len(items)} 项，失败 {len(failed)} 项",
+            message=_text(
+                "api.refreshed",
+                "共刷新 {count} 项，失败 {failed} 项",
+                count=len(items),
+                failed=len(failed),
+            ),
             uid=str(result.get("uid") or ""),
             items=items,
         )
@@ -1066,13 +1172,17 @@ class SignFlowRoutes:
         payload = await _json_body(request, TokenLoginOpenIn)
 
         service, reason = _service(
-            self.services, "signflow.token.login", "Token 获取插件未启用"
+            self.services,
+            "signflow.token.login",
+            _text("api.tokenDisabled", "Token 获取插件未启用"),
         )
         if service is None:
             return TokenLoginOpenOut(code=400, status="error", message=reason)
         if not await _token_supports_account_uid(self.services):
             return TokenLoginOpenOut(
-                code=400, status="error", message=_TOKEN_UPGRADE_MESSAGE
+                code=400,
+                status="error",
+                message=_text("api.tokenUpgrade", _TOKEN_UPGRADE_MESSAGE),
             )
 
         try:
@@ -1082,11 +1192,13 @@ class SignFlowRoutes:
         except Exception:
             logger.opt(exception=True).warning("开启短信登录失败")
             return TokenLoginOpenOut(
-                code=500, status="error", message="开启短信登录失败"
+                code=500,
+                status="error",
+                message=_text("api.smsOpen", "开启短信登录失败"),
             )
 
         return TokenLoginOpenOut(
-            message="请完成人机验证后发送短信",
+            message=_text("api.smsVerify", "请完成人机验证后发送短信"),
             sessionId=str(result.get("sessionId") or ""),
             captchaId=str(result.get("captchaId") or ""),
         )
@@ -1100,13 +1212,17 @@ class SignFlowRoutes:
         payload = await _json_body(request, TokenLoginSendIn)
 
         service, reason = _service(
-            self.services, "signflow.token.login.send", "Token 获取插件未启用"
+            self.services,
+            "signflow.token.login.send",
+            _text("api.tokenDisabled", "Token 获取插件未启用"),
         )
         if service is None:
             return TokenLoginSendOut(code=400, status="error", message=reason)
         if not await _token_supports_account_uid(self.services):
             return TokenLoginSendOut(
-                code=400, status="error", message=_TOKEN_UPGRADE_MESSAGE
+                code=400,
+                status="error",
+                message=_text("api.tokenUpgrade", _TOKEN_UPGRADE_MESSAGE),
             )
 
         try:
@@ -1123,7 +1239,9 @@ class SignFlowRoutes:
         except Exception:
             logger.opt(exception=True).warning("发送短信验证码失败")
             return TokenLoginSendOut(
-                code=500, status="error", message="发送短信验证码失败"
+                code=500,
+                status="error",
+                message=_text("api.smsSend", "发送短信验证码失败"),
             )
 
         sent = bool(result.get("sent"))
@@ -1143,13 +1261,17 @@ class SignFlowRoutes:
         payload = await _json_body(request, TokenLoginSubmitIn)
 
         service, reason = _service(
-            self.services, "signflow.token.login.submit", "Token 获取插件未启用"
+            self.services,
+            "signflow.token.login.submit",
+            _text("api.tokenDisabled", "Token 获取插件未启用"),
         )
         if service is None:
             return TokenLoginSubmitOut(code=400, status="error", message=reason)
         if not await _token_supports_account_uid(self.services):
             return TokenLoginSubmitOut(
-                code=400, status="error", message=_TOKEN_UPGRADE_MESSAGE
+                code=400,
+                status="error",
+                message=_text("api.tokenUpgrade", _TOKEN_UPGRADE_MESSAGE),
             )
 
         try:
@@ -1164,11 +1286,15 @@ class SignFlowRoutes:
         except Exception:
             logger.opt(exception=True).warning("提交短信验证码失败")
             return TokenLoginSubmitOut(
-                code=500, status="error", message="提交短信验证码失败"
+                code=500,
+                status="error",
+                message=_text("api.smsSubmit", "提交短信验证码失败"),
             )
 
         return TokenLoginSubmitOut(
-            message=str(result.get("message") or "库街区凭据已保存"),
+            message=str(
+                result.get("message") or _text("api.kuroSaved", "库街区凭据已保存")
+            ),
             uid=str(result.get("uid") or ""),
             field=str(result.get("field") or ""),
         )
@@ -1186,7 +1312,9 @@ class SignFlowRoutes:
         payload = await _json_body(request, TokenLoginCancelIn)
 
         service, reason = _service(
-            self.services, "signflow.token.login.cancel", "Token 获取插件未启用"
+            self.services,
+            "signflow.token.login.cancel",
+            _text("api.tokenDisabled", "Token 获取插件未启用"),
         )
         if service is None:
             return TokenLoginCancelOut(code=400, status="error", message=reason)
@@ -1195,9 +1323,11 @@ class SignFlowRoutes:
         except Exception:
             logger.opt(exception=True).warning("关闭短信登录会话失败")
             return TokenLoginCancelOut(
-                code=500, status="error", message="关闭短信登录会话失败"
+                code=500,
+                status="error",
+                message=_text("api.smsClose", "关闭短信登录会话失败"),
             )
-        return TokenLoginCancelOut(message="短信登录会话已关闭")
+        return TokenLoginCancelOut(message=_text("api.smsClosed", "短信登录会话已关闭"))
 
     @plugin_route("/token/qr/create", methods=["POST"], local_tool=True)
     async def create_token_qr(self, request: Request) -> TokenQrCreateOut:
@@ -1212,7 +1342,9 @@ class SignFlowRoutes:
         payload = await _json_body(request, TokenQrCreateIn)
 
         service, reason = _service(
-            self.services, "signflow.token.qr.create", "Token 获取插件未启用"
+            self.services,
+            "signflow.token.qr.create",
+            _text("api.tokenDisabled", "Token 获取插件未启用"),
         )
         if service is None:
             return TokenQrCreateOut(code=400, status="error", message=reason)
@@ -1227,7 +1359,9 @@ class SignFlowRoutes:
         except Exception as error:
             logger.warning("创建 Token 二维码失败: %s", type(error).__name__)
             return TokenQrCreateOut(
-                code=500, status="error", message="二维码创建失败，请稍后重试"
+                code=500,
+                status="error",
+                message=_text("api.qrCreate", "二维码创建失败，请稍后重试"),
             )
 
         return TokenQrCreateOut(
@@ -1245,7 +1379,9 @@ class SignFlowRoutes:
         payload = await _json_body(request, TokenQrCheckIn)
 
         service, reason = _service(
-            self.services, "signflow.token.qr.check", "Token 获取插件未启用"
+            self.services,
+            "signflow.token.qr.check",
+            _text("api.tokenDisabled", "Token 获取插件未启用"),
         )
         if service is None:
             return TokenQrCheckOut(code=400, status="error", message=reason)
@@ -1260,7 +1396,9 @@ class SignFlowRoutes:
         except Exception as error:
             logger.warning("查询 Token 二维码状态失败: %s", type(error).__name__)
             return TokenQrCheckOut(
-                code=500, status="Error", message="二维码状态查询失败，请稍后重试"
+                code=500,
+                status="Error",
+                message=_text("api.qrStatus", "二维码状态查询失败，请稍后重试"),
             )
 
         return TokenQrCheckOut(
@@ -1279,7 +1417,9 @@ class SignFlowRoutes:
         payload = await _json_body(request, TokenQrSaveIn)
 
         service, reason = _service(
-            self.services, "signflow.token.qr.save", "Token 获取插件未启用"
+            self.services,
+            "signflow.token.qr.save",
+            _text("api.tokenDisabled", "Token 获取插件未启用"),
         )
         if service is None:
             return TokenCredentialOut(code=400, status="error", message=reason)
@@ -1296,12 +1436,16 @@ class SignFlowRoutes:
         except Exception as error:
             logger.warning("保存 Token 扫码凭据失败: %s", type(error).__name__)
             return TokenCredentialOut(
-                code=500, status="error", message="Token 保存失败，请稍后重试"
+                code=500,
+                status="error",
+                message=_text("api.tokenSave", "Token 保存失败，请稍后重试"),
             )
         return TokenCredentialOut(
             uid=str(result.get("uid") or ""),
             field=str(result.get("field") or ""),
-            message=str(result.get("message") or "Token 已保存"),
+            message=str(
+                result.get("message") or _text("api.tokenSaved", "Token 已保存")
+            ),
         )
 
     @plugin_route("/token/password/login", methods=["POST"], local_tool=True)
@@ -1313,7 +1457,9 @@ class SignFlowRoutes:
         payload = await _json_body(request, TokenPasswordLoginIn)
 
         service, reason = _service(
-            self.services, "signflow.token.password.login", "Token 获取插件未启用"
+            self.services,
+            "signflow.token.password.login",
+            _text("api.tokenDisabled", "Token 获取插件未启用"),
         )
         if service is None:
             return TokenCredentialOut(code=400, status="error", message=reason)
@@ -1325,19 +1471,24 @@ class SignFlowRoutes:
             return TokenCredentialOut(
                 code=int(getattr(error, "status", 400)),
                 status="error",
-                message="凭据已变更，请重新登录"
+                message=_text("api.credentialChanged", "凭据已变更，请重新登录")
                 if getattr(error, "status", 400) == 409
-                else "登录失败，请检查账号或密码",
+                else _text("api.badLogin", "登录失败，请检查账号或密码"),
             )
         except Exception as error:
             logger.warning("塔吉多账密获取 Token 失败: %s", type(error).__name__)
             return TokenCredentialOut(
-                code=500, status="error", message="塔吉多登录失败，请稍后重试"
+                code=500,
+                status="error",
+                message=_text("api.taygedoLogin", "塔吉多登录失败，请稍后重试"),
             )
         return TokenCredentialOut(
             uid=str(result.get("uid") or ""),
             field=str(result.get("field") or ""),
-            message=str(result.get("message") or "塔吉多 Token 已保存"),
+            message=str(
+                result.get("message")
+                or _text("api.taygedoSaved", "塔吉多 Token 已保存")
+            ),
         )
 
     # ──────────────── 账号管理 ────────────────
@@ -1408,8 +1559,10 @@ class SignFlowRoutes:
         if facade is None:
             raise HTTPException(status_code=400, detail=reason)
         if not facade.delete_account(payload.uid):
-            raise HTTPException(status_code=400, detail="账号不存在")
-        return AccountDeleteOut(message="已删除")
+            raise HTTPException(
+                status_code=400, detail=_text("api.accountNotFound", "账号不存在")
+            )
+        return AccountDeleteOut(message=_text("api.deleted", "已删除"))
 
     @plugin_route("/sign/run", methods=["POST"], local_tool=True)
     async def post_sign_run(self, request: Request) -> SignRunOut:
@@ -1420,7 +1573,9 @@ class SignFlowRoutes:
         payload = await _json_body(request, SignRunIn, default=SignRunIn())
 
         service, reason = _service(
-            self.services, "signflow.sign", "游戏社区核心插件未启用"
+            self.services,
+            "signflow.sign",
+            _text("api.coreDisabled", "游戏社区核心插件未启用"),
         )
         if service is None:
             return SignRunOut(code=400, status="error", message=reason)
@@ -1437,7 +1592,11 @@ class SignFlowRoutes:
             return SignRunOut(code=400, status="error", message=str(error))
         except Exception:
             logger.opt(exception=True).warning("社区签到失败")
-            return SignRunOut(code=500, status="error", message="社区签到失败")
+            return SignRunOut(
+                code=500,
+                status="error",
+                message=_text("api.signFailed", "社区签到失败"),
+            )
 
         signed = sum(1 for item in results if item.get("status") == "成功")
         already_signed = sum(1 for item in results if item.get("status") == "已签到")
@@ -1447,12 +1606,19 @@ class SignFlowRoutes:
         # 才能保证弹窗里的分档加起来等于结果总数。
         failed = max(0, len(results) - signed - already_signed - skipped - pending)
         # 跳过与待验证单列，和面板上的分档保持一致；否则弹窗里的数字加起来对不上总数。
-        parts = [f"成功 {signed}", f"已签到 {already_signed}"]
+        parts = [
+            _text("tool.status.countSuccess", "成功 {count}", count=signed),
+            _text("tool.status.countAlready", "已签到 {count}", count=already_signed),
+        ]
         if skipped:
-            parts.append(f"跳过 {skipped}")
+            parts.append(
+                _text("tool.status.countSkipped", "跳过 {count}", count=skipped)
+            )
         if pending:
-            parts.append(f"待验证 {pending}")
-        parts.append(f"失败 {failed}")
+            parts.append(
+                _text("tool.status.countPending", "待验证 {count}", count=pending)
+            )
+        parts.append(_text("tool.status.countFailed", "失败 {count}", count=failed))
         # 每条结果带上本轮时间，前端按平台→账号→任务展示时不必各自猜时间。
         finished_at = ""
         reports = getattr(self, "_reports", None)
@@ -1465,7 +1631,11 @@ class SignFlowRoutes:
             if isinstance(item, dict)
         ]
         return SignRunOut(
-            message="签到完成：" + "，".join(parts),
+            message=_text(
+                "api.signComplete",
+                "签到完成：{summary}",
+                summary=_text("tool.status.listSeparator", "，").join(parts),
+            ),
             results=stamped,
             signed=signed,
             skipped=already_signed,
@@ -1482,7 +1652,7 @@ class SignFlowRoutes:
         reports = getattr(self, "_reports", None)
         payload = reports.load() if reports is not None else None
         if payload is None:
-            return SignResultOut(message="暂无签到记录")
+            return SignResultOut(message=_text("api.noRecords", "暂无签到记录"))
         finished_at = str(payload.get("finished_at") or "") or None
         return SignResultOut(
             finishedAt=finished_at,
