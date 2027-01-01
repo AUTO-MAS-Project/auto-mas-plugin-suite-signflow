@@ -928,10 +928,12 @@ async def check_qr_status(
             # Confirmed — 从响应头或确认响应体提取 cookies
             cookies_str = _extract_cookies_from_headers(resp, qr_data)
             cookie_parts = _parse_cookie_string(cookies_str)
-            # 缺少 stoken_v2 时先补全；已有 v1 stoken 也不能满足便笺认证。
-            if not cookie_parts.get("stoken_v2"):
-                await _supplement_stoken(cookie_parts, proxy)
             _add_qr_cookie_aliases(cookie_parts)
+            # 只有完整(v2 stoken + 配套 mid)才跳过补全；缺任意一项都尝试用
+            # login_ticket 补回，避免仅缺 mid 时提前 pop 掉补全材料。
+            if not _has_complete_qr_credential(cookie_parts):
+                await _supplement_stoken(cookie_parts, proxy)
+                _add_qr_cookie_aliases(cookie_parts)
             # login_ticket 只用于换取 stoken，不参与签到请求，保存前移除。
             cookie_parts.pop("login_ticket", None)
             if not _has_complete_qr_credential(cookie_parts):

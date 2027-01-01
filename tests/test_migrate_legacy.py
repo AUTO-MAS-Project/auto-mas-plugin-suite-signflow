@@ -168,6 +168,29 @@ def test_collection_read_error_is_read_failed(tmp_path: Path) -> None:
     assert not migration_marker(store).exists()
 
 
+def test_collection_read_error_does_not_fall_back_to_stale_snapshot(
+    tmp_path: Path,
+) -> None:
+    """宿主集合存在但读失败时不能用旧快照复活账号或写完成标记。"""
+
+    config_dir = tmp_path / "config"
+    config_dir.mkdir()
+    (config_dir / "GameSignAccounts.json").write_text(
+        json.dumps(SNAPSHOT, ensure_ascii=False), encoding="utf-8"
+    )
+    config = SimpleNamespace(
+        ToolsConfig=SimpleNamespace(GameSign_Accounts=_BrokenCollection()),
+        config_path=config_dir,
+    )
+    store = AccountsStore(tmp_path / "accounts.json")
+
+    result = migrate_host_accounts(store, config=config)
+
+    assert result.status == MIGRATION_READ_FAILED
+    assert not store.path.exists()
+    assert not migration_marker(store).exists()
+
+
 def test_write_failure_leaves_no_marker_and_can_retry(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

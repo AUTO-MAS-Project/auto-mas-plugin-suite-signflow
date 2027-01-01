@@ -239,12 +239,17 @@ class LoginFacade:
                 timeout=YUNMA_TIMEOUT if token else AUTO_TIMEOUT,
             )
         except TimeoutError:
+            # 自动验证期间会话可能已被定时器回收；没有会话时不能再建议
+            # 用户继续人工验证，应按统一的过期结果让前端重新开窗。
+            self._require(session_id)
             return {"sent": False, "message": "自动验证超时，请改用人工验证"}
         except ValueError as error:
+            self._require(session_id)
             return {"sent": False, "message": str(error)}
         finally:
             session.busy = False
 
+        self._require(session_id)
         if not isinstance(result, dict):
             return {"sent": False, "message": "自动验证未取得有效结果，请使用人工验证"}
         return await self._deliver(session_id, session, result)

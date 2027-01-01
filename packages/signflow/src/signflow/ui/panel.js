@@ -534,9 +534,14 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
           if (check.fallbackValid) push("fallbackTime", "fallback_time", check.fallbackValid);
         } else {
           if (!check.fallbackValid) return;
-          if (settings.fallbackEnabled && check.timeValid && check.fallbackTime <= check.time) {
-            signSettingsFallbackError.value = t(props.panel, "panel.settings.fallbackAfterSign", "兜底时间需晚于签到时间");
-            return;
+          if (settings.fallbackEnabled) {
+            // 兜底开启时必须按完整组合校验，主签到时间非法时不得单独提交
+            // 兜底时间，避免保存出调度器无法执行的矛盾配置。
+            if (!check.timeValid) return;
+            if (check.fallbackTime <= check.time) {
+              signSettingsFallbackError.value = t(props.panel, "panel.settings.fallbackAfterSign", "兜底时间需晚于签到时间");
+              return;
+            }
           }
           push("fallbackTime", "fallback_time", check.fallbackValid);
           if (check.timeValid) push("time", "time", check.timeValid);
@@ -548,25 +553,54 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
       function retrySignSave() {
         const settings = signSettings.value;
         if (!settings) return;
-        const check = validateSignDraft(settings);
-        signSettingsTimeError.value = check.timeError;
-        signSettingsFallbackError.value = check.fallbackError;
-        if (!check.valid) return;
         const pendingFallback = signPendingChanges.value.find(change => change.group === "sign" && change.field === "fallback_enabled");
         const desiredFallback = pendingFallback ? Boolean(pendingFallback.value) : Boolean(settings.fallbackEnabled);
-        const pendingTime = signPendingChanges.value.find(change => change.group === "sign" && change.field === "time");
-        const pendingFallbackTime = signPendingChanges.value.find(change => change.group === "sign" && change.field === "fallback_time");
-        const desiredTime = check.timeValid ? check.time : (pendingTime ? String(pendingTime.value) : settings.time);
-        const desiredFallbackTime = check.fallbackValid ? check.fallbackTime : (pendingFallbackTime ? String(pendingFallbackTime.value) : settings.fallbackTime);
-        // 重试开启兜底时，按「重试后的最终组合」校验；非法时间组合不得提交。
+        const draftTime = String(signTimeDraft.value || "");
+        const draftFallbackTime = String(signFallbackDraft.value || "");
+        const timeValid = SIGN_TIME_PATTERN.test(draftTime);
+        const fallbackValid = SIGN_TIME_PATTERN.test(draftFallbackTime);
+        const closingFallback = Boolean(pendingFallback) && !Boolean(pendingFallback.value);
+        let desiredTime = settings.time;
+        let desiredFallbackTime = settings.fallbackTime;
+        // 先按最终 desired 状态校验：关闭兜底的重试不能被宿主旧的「兜底
+        // 开启」组合挡住；只有最终仍启用时才要求兜底晚于主签到时间。
+        signSettingsTimeError.value = "";
+        signSettingsFallbackError.value = "";
         if (desiredFallback) {
-          if (!SIGN_TIME_PATTERN.test(desiredFallbackTime)) {
+          // 最终仍启用时以当前草稿为准，不能用旧 pending 值掩盖用户清空
+          // 或改坏的时间输入。
+          if (!timeValid) {
+            signSettingsTimeError.value = t(props.panel, "panel.settings.timeInvalid", "签到时间需为 HH:MM");
+            return;
+          }
+          if (!fallbackValid) {
             signSettingsFallbackError.value = t(props.panel, "panel.settings.fallbackTimeInvalid", "兜底时间需为 HH:MM");
             return;
           }
-          if (SIGN_TIME_PATTERN.test(desiredTime) && desiredFallbackTime <= desiredTime) {
+          if (draftFallbackTime <= draftTime) {
             signSettingsFallbackError.value = t(props.panel, "panel.settings.fallbackAfterSign", "兜底时间需晚于签到时间");
             return;
+          }
+          desiredTime = draftTime;
+          desiredFallbackTime = draftFallbackTime;
+        } else {
+          // 最终关闭兜底时只在草稿格式合法时同步时间；非法草稿不提交，也
+          // 不拿旧 pending 值替代。关闭开关本身仍可完成。
+          if (timeValid) desiredTime = draftTime;
+          if (fallbackValid) desiredFallbackTime = draftFallbackTime;
+          if (!closingFallback) {
+            // 没有待执行关闭动作时，非法主时间不能被当作无差异而清掉
+            // 失败态；保留格式错误供用户修正或显式撤销。
+            if (!timeValid) {
+              signSettingsTimeError.value = t(props.panel, "panel.settings.timeInvalid", "签到时间需为 HH:MM");
+              return;
+            }
+            if (settings.fallbackEnabled && !fallbackValid) {
+              signSettingsFallbackError.value = t(props.panel, "panel.settings.fallbackTimeInvalid", "兜底时间需为 HH:MM");
+              return;
+            }
+            desiredTime = draftTime;
+            if (fallbackValid) desiredFallbackTime = draftFallbackTime;
           }
         }
         const changes = [];
@@ -583,7 +617,9 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
           push(pending.field, pending.value);
         }
         if (desiredTime !== settings.time) push("time", desiredTime);
-        if (desiredFallbackTime !== settings.fallbackTime) push("fallback_time", desiredFallbackTime);
+        if ((desiredFallback || fallbackValid) && desiredFallbackTime !== settings.fallbackTime) {
+          push("fallback_time", desiredFallbackTime);
+        }
         if (!changes.length) {
           signPendingChanges.value = [];
           signFailedFields.value = [];

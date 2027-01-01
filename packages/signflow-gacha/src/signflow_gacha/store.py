@@ -96,7 +96,7 @@ def _sort_key(item: GachaRecord) -> tuple[str, int, str]:
 class GachaStore:
     """抽卡记录存档；只做读、写、合并，不判断权限也不发请求。"""
 
-    __slots__ = ("_path", "_skipped")
+    __slots__ = ("_path", "_skipped", "_needs_backup", "_backup_path")
 
     def __init__(self, path: Path | None = None) -> None:
         """允许显式指定存档路径，测试与将来的多存档共用一份实现。"""
@@ -104,6 +104,9 @@ class GachaStore:
         self._path = path
         # 上一次 load() 跳过的坏记录数，供 merge() 在覆盖前留备份。
         self._skipped = 0
+        # 已存在但无法完整读取的原件：写回前必须确认备份可读，否则保留原件。
+        self._needs_backup = False
+        self._backup_path: Path | None = None
 
     @property
     def path(self) -> Path:
@@ -129,12 +132,37 @@ class GachaStore:
         if not self.path.exists():
             return None
         try:
-            stamp = datetime.now(UTC8).strftime("%Y%m%d-%H%M%S")
+            stamp = datetime.now(UTC8).strftime("%Y%m%d-%H%M%S-%f")
             target = self.path.with_name(f"{self.path.name}.broken-{stamp}")
             shutil.copy2(self.path, target)
+            if not self._backup_matches_source(target):
+                return None
         except OSError:
             return None
         return target
+
+    def _backup_matches_source(self, backup: Path) -> bool:
+        """确认备份实际存在、可读且内容与当前原件一致。"""
+
+        try:
+            if not backup.is_file() or not self.path.is_file():
+                return False
+            return backup.read_bytes() == self.path.read_bytes()
+        except OSError:
+            return False
+
+    def _ensure_backup(self) -> Path | None:
+        """确保写回前有可读的旧档备份；已有已验证备份无需重复复制。"""
+
+        if self._backup_path is not None and self._backup_matches_source(
+            self._backup_path
+        ):
+            return self._backup_path
+        backup = self._backup()
+        if backup is None or not self._backup_matches_source(backup):
+            return None
+        self._backup_path = backup
+        return backup
 
     def load(self) -> list[GachaRecord]:
         """读取全部记录；单条坏记录跳过，存档不存在时返回空列表。
@@ -147,12 +175,17 @@ class GachaStore:
         from auto_mas_core.host.utils import io as _io
 
         self._skipped = 0
+        self._needs_backup = False
+        self._backup_path = None
+        if not self.path.exists():
+            return []
         try:
             payload = _io.read_dict_file(self.path)
         except _io.ConfigCorruptedError:
-            # 连 JSON 都解析不了：留备份后按空档继续，避免抽卡功能被一份
-            # 手工改坏的文件永久拖死。备份失败时也继续，原件仍在原处。
-            backup = self._backup()
+            # 连 JSON 都解析不了：尽量先留备份后按空档展示；但写回前仍会
+            # 重新确认备份可读，失败就拒绝覆盖原件。
+            self._needs_backup = True
+            backup = self._ensure_backup()
             logger.warning(
                 f"抽卡记录存档无法解析，已备份到 {backup.name if backup else '（备份失败）'}，本次按空档读取"
             )
@@ -166,6 +199,10 @@ class GachaStore:
             raise
         raw = payload.get("records")
         if not isinstance(raw, list):
+            self._needs_backup = True
+            logger.warning(
+                "抽卡记录存档结构损坏：records 字段不是列表，下次写回前会先备份原件"
+            )
             return []
 
         records: list[GachaRecord] = []
@@ -176,9 +213,13 @@ class GachaStore:
                 # 不回显条目内容：损坏的存档里可能混着上一次手工编辑留下的文本。
                 self._skipped += 1
         if self._skipped:
+            self._needs_backup = True
             logger.warning(
                 f"抽卡记录存档有 {self._skipped} 条记录无法识别，已跳过；下次写回前会先备份原件"
             )
+        # 兼容旧档中混合的 T/空格时间：模型加载时已规范为空格，读取时
+        # 同步按规范时间倒序，查询页的保底距离才不会沿用旧排序。
+        records.sort(key=_sort_key, reverse=True)
         return records
 
     def write(self, records: Iterable[GachaRecord]) -> None:
@@ -202,13 +243,16 @@ class GachaStore:
         """
 
         existing = {record_key(item): item for item in self.load()}
-        if self._skipped:
-            # 写回会把坏记录抹掉，覆盖前先留原件。
-            backup = self._backup()
-            logger.warning(
-                f"抽卡记录存档写回前已备份到 {backup.name if backup else '（备份失败）'}"
-            )
+        if self._needs_backup:
+            # 写回会把坏记录或损坏结构抹掉，覆盖前必须确认备份真实可读。
+            backup = self._ensure_backup()
+            if backup is None:
+                raise ValueError(
+                    "抽卡记录存档无法完整读取，原件备份失败，已拒绝写回以保留原存档"
+                )
+            logger.warning(f"抽卡记录存档写回前已备份到 {backup.name}")
             self._skipped = 0
+            self._needs_backup = False
         before = len(existing)
         for item in incoming:
             existing[record_key(item)] = item

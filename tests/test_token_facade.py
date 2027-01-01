@@ -260,6 +260,36 @@ def test_refresh_keeps_going_after_one_platform_fails(monkeypatch) -> None:
     assert persisted == [("a", "TaygedoToken", "新")]
 
 
+def test_refresh_keeps_going_after_transport_exception(monkeypatch) -> None:
+    """首项网络超时不能冒到 API，也不能丢掉第二项已刷新写回。"""
+
+    import httpx
+
+    account = _Account("a", tokens={"SklandToken": "old", "TaygedoToken": "旧"})
+    _patch(monkeypatch, _Community([account]))
+
+    async def fake_refresh(platform: str, raw: str, proxy: str | None) -> str:
+        if platform == "森空岛":
+            raise httpx.ReadTimeout("network timeout")
+        return "新"
+
+    persisted: list[tuple[str, str, str]] = []
+
+    async def fake_persist(
+        account_uid: str, field: str, raw: str, *, expected: str | None = None
+    ) -> None:
+        persisted.append((account_uid, field, raw))
+
+    monkeypatch.setattr(credentials, "_refresh_one", fake_refresh)
+    monkeypatch.setattr(credentials, "_persist", fake_persist)
+
+    result = asyncio.run(TokenFacade().refresh("a"))
+
+    assert [item["refreshed"] for item in result["items"]] == [False, True]
+    assert "网络" in str(result["items"][0]["message"])
+    assert persisted == [("a", "TaygedoToken", "新")]
+
+
 def test_refresh_skips_persist_when_value_unchanged(monkeypatch) -> None:
     """上游回同一个值时不必写盘，如实说凭据仍然有效。"""
 

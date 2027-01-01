@@ -261,13 +261,14 @@ class _BbsClient:
         *,
         idempotent: bool,
     ) -> httpx.Response:
-        """发送请求；网络错误可重试，5xx 只对幂等请求重试。
+        """发送请求；仅幂等读取对网络错误与 5xx 做重试。
 
-        重复 POST `signIn` 只会让风控更容易命中，所以 5xx 不重放写请求；读取任务
+        重复 POST `signIn` 在服务端已处理但客户端读超时时无法区分是否送达，
+        自动重放只会增加重复请求与风控概率；写请求因此只发送一次。读取任务
         定义/状态这类 GET 才做满 3 次退避重试。
         """
 
-        attempts = _REQUEST_ATTEMPTS if idempotent else 2
+        attempts = _REQUEST_ATTEMPTS if idempotent else 1
         last_error: Exception | None = None
         for attempt in range(attempts):
             try:
@@ -282,7 +283,8 @@ class _BbsClient:
                 last_error = error
                 if attempt + 1 >= attempts:
                     raise
-                await asyncio.sleep(_REQUEST_BACKOFF[attempt])
+                if idempotent:
+                    await asyncio.sleep(_REQUEST_BACKOFF[attempt])
                 continue
             if idempotent and response.status_code >= 500 and attempt + 1 < attempts:
                 await asyncio.sleep(_REQUEST_BACKOFF[attempt])
@@ -503,9 +505,12 @@ async def run_miyoushe_coin_tasks(
     except VerificationRequired as error:
         diagnostics = error.diagnostics()
         logger.warning(f"[{name}] 米游币讨论区签到触发人机验证（{diagnostics}）")
+        # 任务可能跨北京时间零点：熔断日期按触发验证时的业务日计算，
+        # 不能沿用任务入口的旧日期，否则新一天不会命中熔断。
+        blocked_day = _today()
         if on_coin_blocked is not None:
             try:
-                await on_coin_blocked(today)
+                await on_coin_blocked(blocked_day)
             except Exception:
                 logger.exception(f"[{name}] 记录米游币待验证状态失败")
         return _build_result(

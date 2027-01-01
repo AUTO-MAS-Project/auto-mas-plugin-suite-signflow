@@ -40,6 +40,8 @@ from .games import is_game_enabled
 from .providers import (
     PROVIDERS,
     SignProvider,
+    _resolve_taygedo_platforms,
+    _taygedo_enabled_platforms,
     is_credential_configured,
     run_provider,
 )
@@ -117,6 +119,33 @@ def _raw_token(account: Any, token_field: str) -> str:
     if not isinstance(tokens, dict):
         return ""
     return str(tokens.get(token_field, "") or "")
+
+
+def _provider_channels(
+    provider: SignProvider,
+    raw_token: str,
+    enabled_games: frozenset[str] | None,
+) -> tuple[str, ...]:
+    """返回该执行器当前真正可运行的渠道 ID（与结果 platform 同一命名）。
+
+    塔吉多一份凭据覆盖社区与云异环，必须结合当轮游戏开关；其它平台按
+    注册表 resolver 取渠道，确保兜底跳过与结果归并认同一个标识。
+    """
+
+    if provider.token_field == "TaygedoToken":
+        try:
+            return _taygedo_enabled_platforms(raw_token, enabled_games)
+        except Exception:
+            return _resolve_taygedo_platforms(raw_token)
+    resolver = getattr(provider, "resolve_platforms", None)
+    if callable(resolver):
+        try:
+            resolved = tuple(resolver(raw_token))
+            if resolved:
+                return resolved
+        except Exception:
+            pass
+    return (provider.log_name,) if provider else ()
 
 
 def all_enabled_platforms_signed(
@@ -293,10 +322,36 @@ class SignFacade:
                 )
                 for provider in providers
             }
+            required_platforms: list[str] = []
+            skipped_provider_platforms: set[str] = set()
+            for provider in providers:
+                raw_runtime_token = runtime_tokens.get(provider.token_field, "")
+                if not is_credential_configured(raw_runtime_token):
+                    continue
+                if provider.games and not enabled_by_platform[provider.platform_id]:
+                    open_provider_platforms: tuple[str, ...] = ()
+                else:
+                    open_provider_platforms = _provider_channels(
+                        provider,
+                        raw_runtime_token,
+                        (
+                            enabled_by_platform[provider.platform_id]
+                            if provider.games
+                            else None
+                        ),
+                    )
+                for platform in open_provider_platforms:
+                    if platform not in required_platforms:
+                        required_platforms.append(platform)
+                if open_provider_platforms and set(open_provider_platforms).issubset(
+                    skipped_platforms
+                ):
+                    skipped_provider_platforms.add(provider.token_field)
+
             configured = []
             disabled_providers: list[str] = []
             for provider in providers:
-                if provider.log_name in skipped_platforms:
+                if provider.token_field in skipped_provider_platforms:
                     logger.debug(
                         f"[{account_name}] 本期已处理或仅待人工验证，兜底跳过：{provider.log_name}"
                     )
@@ -471,7 +526,8 @@ class SignFacade:
             }
             current_platforms.update(enabled_platforms)
             # 兜底按本日结果合并判断：本轮未重跑的平台沿用当天较早一轮结果，
-            # 避免「跳过一个平台后，其它平台成功就把整账号记成完成」。
+            # 但只继承最新开关和凭据下仍然启用的渠道，避免已关闭平台的历史
+            # 失败继续否决当天完成。
             if previous:
                 previous_account_results = [
                     item
@@ -481,12 +537,17 @@ class SignFacade:
                 carried = [
                     item
                     for item in previous_account_results
-                    if str(item.get("platform") or "") not in current_platforms
+                    if str(item.get("platform") or "") in required_platforms
+                    and str(item.get("platform") or "") not in current_platforms
                 ]
                 account_results_for_check = carried + current_account_results
                 check_platforms = list(
                     dict.fromkeys(
-                        [*enabled_platforms]
+                        [
+                            *required_platforms,
+                            *current_platforms,
+                            *enabled_platforms,
+                        ]
                         + [
                             str(item.get("platform") or "")
                             for item in account_results_for_check
@@ -496,7 +557,9 @@ class SignFacade:
                 )
             else:
                 account_results_for_check = current_account_results
-                check_platforms = enabled_platforms
+                check_platforms = list(
+                    dict.fromkeys([*required_platforms, *enabled_platforms])
+                )
             # 只有所有启用平台都真正完成才写「完成日期」；失败/待验证只写
             # 「今天已尝试」，让普通自动轮不重复请求、晚间兜底仍能补可重试的失败。
             all_platforms_signed = all_enabled_platforms_signed(
@@ -511,7 +574,7 @@ class SignFacade:
                     await community.mark_signed(account_uid)
                 except Exception as error:
                     logger.warning(f"[{account_name}] 保存签到完成日期失败: {error}")
-            elif not force and configured:
+            elif not force and (configured or required_platforms or skipped_platforms):
                 mark_attempted = getattr(community, "mark_attempted", None)
                 if callable(mark_attempted):
                     try:

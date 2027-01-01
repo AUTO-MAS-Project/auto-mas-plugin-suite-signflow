@@ -173,6 +173,45 @@ def test_1034_marks_blocked_and_keeps_diagnostics(monkeypatch: Any) -> None:
     assert "retcode=1034" in str(result["reason"])
 
 
+def test_1034_across_midnight_records_current_business_day(monkeypatch: Any) -> None:
+    """23:59 开始的任务跨零点才触发 1034，熔断日期应写新一天。"""
+
+    days = iter(["2027-01-01", "2027-01-02"])
+    monkeypatch.setattr(coin, "_today", lambda: next(days))
+    monkeypatch.setattr(
+        coin, "prepare_miyoushe_session", lambda *args, **kwargs: _FakeSession()
+    )
+
+    class _FakeBbsClient:
+        async def __aenter__(self) -> object:
+            return object()
+
+        async def __aexit__(self, *args: object) -> bool:
+            return False
+
+    async def fake_run_tasks(client: object) -> tuple[str, str, str]:
+        raise coin.VerificationRequired(
+            "需要验证",
+            endpoint="/apihub/app/api/signIn",
+            upstream_message="",
+            aigis_present=False,
+        )
+
+    monkeypatch.setattr(coin, "_BbsClient", lambda *args, **kwargs: _FakeBbsClient())
+    monkeypatch.setattr(coin, "_run_tasks", fake_run_tasks)
+    blocked: list[str] = []
+
+    async def on_blocked(when: str) -> None:
+        blocked.append(when)
+
+    result = asyncio.run(
+        coin.run_miyoushe_coin_tasks(COOKIE, on_coin_blocked=on_blocked)
+    )
+
+    assert result is not None and result["status"] == "待验证"
+    assert blocked == ["2027-01-02"]
+
+
 def test_missing_token_capability_fails_before_network(monkeypatch: Any) -> None:
     """既没有 cookie_token 也没有 stoken_v2 时给出明确的凭据原因。"""
 
@@ -384,6 +423,30 @@ def test_sign_in_is_not_replayed_on_server_error(monkeypatch: Any) -> None:
     client = _bbs_client_with(http)
 
     with pytest.raises(httpx.HTTPStatusError):
+        asyncio.run(client.request("/apihub/app/api/signIn", payload={"gids": "2"}))
+
+    assert http.calls == 1
+
+
+def test_sign_in_is_not_replayed_after_read_timeout(monkeypatch: Any) -> None:
+    """写请求第一次已被服务端处理但客户端读超时，也不能自动再 POST。"""
+
+    class _TimeoutClient:
+        def __init__(self) -> None:
+            self.calls = 0
+
+        async def request(self, method: str, url: str, **kwargs: Any) -> Any:
+            del method, url, kwargs
+            self.calls += 1
+            raise httpx.ReadTimeout("server processed but response timed out")
+
+        async def aclose(self) -> None:
+            return None
+
+    http = _TimeoutClient()
+    client = _bbs_client_with(http)
+
+    with pytest.raises(httpx.ReadTimeout):
         asyncio.run(client.request("/apihub/app/api/signIn", payload={"gids": "2"}))
 
     assert http.calls == 1

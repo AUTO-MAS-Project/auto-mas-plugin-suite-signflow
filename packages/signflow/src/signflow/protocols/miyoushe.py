@@ -277,6 +277,47 @@ class _RiskControlError(Exception):
     pass
 
 
+class _MiyousheAuthenticationError(Exception):
+    """角色接口明确拒绝当前登录会话，可尝试用可用凭据续期一次。"""
+
+    pass
+
+
+def _normalize_miyoushe_retcode(value: object) -> int | None:
+    """解析明确的整数业务码；缺失、布尔值和非整数文本不默认成成功。"""
+
+    if isinstance(value, bool) or value is None:
+        return None
+    if isinstance(value, int):
+        return value
+    if isinstance(value, str):
+        text = value.strip()
+        negative = text.startswith("-")
+        digits = text[1:] if negative else text
+        if digits.isdigit():
+            try:
+                return int(text)
+            except ValueError:
+                return None
+    return None
+
+
+def _response_status(response: object) -> int:
+    """读取 HTTP 状态；兼容测试替身只实现 text/json 的响应对象。"""
+
+    value = getattr(response, "status_code", 200)
+    return value if isinstance(value, int) else 200
+
+
+def _response_ok(response: object) -> bool:
+    """按 HTTP 状态判断是否成功；真实 httpx 响应有 is_success。"""
+
+    explicit = getattr(response, "is_success", None)
+    if isinstance(explicit, bool):
+        return explicit
+    return 200 <= _response_status(response) < 300
+
+
 def _log_miyoushe_exception(stage: str, error: Exception) -> str:
     """按异常类型记录米游社失败，并返回安全的非空原因。"""
 
@@ -871,13 +912,49 @@ async def miyoushe_sign_in(
     _ensure_uid_aliases(effective_cookies, stuid)
     effective_cookie = _build_cookie_str(effective_cookies)
 
-    # 获取游戏角色列表
+    # 获取游戏角色列表；已有 cookie_token 也可能已过期，显式认证拒绝时
+    # 用同一凭据里的 stoken+mid 换票并重试一次，而不是立刻让整个账号失败。
     try:
-        roles = await _get_game_roles(
-            effective_cookie,
-            proxy=proxy,
-            device_id=device_id,
-        )
+        try:
+            roles = await _get_game_roles(
+                effective_cookie,
+                proxy=proxy,
+                device_id=device_id,
+            )
+        except _MiyousheAuthenticationError:
+            refresh_cookies = _parse_cookie(effective_cookie)
+            stoken_value = str(
+                refresh_cookies.get("stoken") or refresh_cookies.get("stoken_v2") or ""
+            ).strip()
+            mid_value = str(refresh_cookies.get("mid") or "").strip()
+            if not stoken_value or not mid_value:
+                raise
+            logger.warning("米游社角色接口认证失效，尝试用 stoken 刷新会话")
+            try:
+                new_token, new_uid = await derive_miyoushe_cookie_token(
+                    stoken_value,
+                    mid_value,
+                    stuid,
+                    proxy=proxy,
+                )
+            except Exception as refresh_error:
+                raise _MiyousheAuthenticationError(
+                    "米游社登录已过期，自动刷新失败，请重新登录获取凭据"
+                ) from refresh_error
+            if not str(new_token or "").strip():
+                raise _MiyousheAuthenticationError(
+                    "米游社登录已过期，自动刷新未取得新凭据，请重新登录"
+                )
+            effective_cookies["cookie_token"] = str(new_token).strip()
+            if new_uid:
+                _ensure_uid_aliases(effective_cookies, new_uid)
+            effective_cookie = _build_cookie_str(effective_cookies)
+            updated_cookie = effective_cookie
+            roles = await _get_game_roles(
+                effective_cookie,
+                proxy=proxy,
+                device_id=device_id,
+            )
     except _RiskControlError:
         logger.warning("获取米游社游戏角色被风控")
         await report_credential_update()
@@ -889,6 +966,20 @@ async def miyoushe_sign_in(
                 "status": "风控",
                 "reward": "",
                 "reason": "账号被风控，接口返回异常",
+            }
+        )
+        return results
+    except _MiyousheAuthenticationError as e:
+        reason = _log_miyoushe_exception("获取米游社游戏角色失败", e)
+        await report_credential_update()
+        results.append(
+            {
+                "account": f"{stuid}/米游社",
+                "game": "米游社",
+                "platform": "米游社",
+                "status": "失败",
+                "reward": "",
+                "reason": str(e) or reason,
             }
         )
         return results
@@ -1009,6 +1100,11 @@ async def miyoushe_sign_in(
                 proxy=proxy,
                 device_id=device_id,
             )
+            # 先用换票结果更新本轮会话，复查与奖励查询必须使用新 cookie；
+            # 否则用已失效的旧票复查会误保留本应撤销的成功终态。
+            if refreshed_cookie and refreshed_cookie != effective_cookie:
+                effective_cookie = refreshed_cookie
+                updated_cookie = refreshed_cookie
             if sign_result.get("status") in ("成功", "已签到"):
                 try:
                     sign_info = await _fetch_miyoushe_sign_info(
@@ -1019,27 +1115,48 @@ async def miyoushe_sign_in(
                         proxy=proxy,
                         device_id=device_id,
                     )
-                    sign_day = _parse_miyoushe_sign_day(
-                        sign_info.get("total_sign_day") if sign_info else None
+                    # 只在复查明确返回未签到时撤销成功终态；网络错误等无法
+                    # 确认的情况保留接口已明确给出的成功，不伪造否定结论。
+                    signed_marker = (
+                        sign_info.get("is_sign")
+                        if isinstance(sign_info, dict)
+                        else None
                     )
-                    if sign_day:
-                        reward = await _fetch_miyoushe_sign_reward(
-                            effective_cookie,
-                            game_cfg,
-                            sign_day,
-                            proxy=proxy,
-                            device_id=device_id,
+                    explicitly_unsigned = (
+                        signed_marker is False
+                        or signed_marker == 0
+                        or (
+                            isinstance(signed_marker, str)
+                            and signed_marker.strip().lower() in {"0", "false", "no"}
                         )
-                        if reward:
-                            sign_result["reward"] = reward
+                    )
+                    if explicitly_unsigned:
+                        logger.warning(
+                            f"{account} {game_cfg['name']} 签到响应成功但复查未确认已签到"
+                        )
+                        sign_result = {
+                            **sign_result,
+                            "status": "失败",
+                            "reward": "",
+                            "reason": "签到接口返回成功，但复查确认今日尚未签到",
+                        }
+                    elif isinstance(sign_info, dict):
+                        sign_day = _parse_miyoushe_sign_day(
+                            sign_info.get("total_sign_day")
+                        )
+                        if sign_day:
+                            reward = await _fetch_miyoushe_sign_reward(
+                                effective_cookie,
+                                game_cfg,
+                                sign_day,
+                                proxy=proxy,
+                                device_id=device_id,
+                            )
+                            if reward:
+                                sign_result["reward"] = reward
                 except Exception as e:
                     logger.debug(f"解析{game_cfg['name']}签到奖励失败: {e}")
             results.append(sign_result)
-            # cookie_token 过期被刷新后，同一轮后续游戏复用新 cookie，
-            # 避免每个游戏重复走派生接口增加风控概率。
-            if refreshed_cookie and refreshed_cookie != effective_cookie:
-                effective_cookie = refreshed_cookie
-                updated_cookie = refreshed_cookie
         except _RiskControlError:
             results.append(
                 {
@@ -1123,12 +1240,21 @@ async def _get_game_roles(
             cookies=_parse_cookie(cookie),
             timeout=30.0,
         )
+        response_status = _response_status(response)
+        if response_status == 401:
+            raise _MiyousheAuthenticationError("米游社登录状态已失效（HTTP 401）")
         rsp = _safe_json_parse(response)
 
-    if rsp.get("retcode") != 0:
+    retcode = _normalize_miyoushe_retcode(rsp.get("retcode"))
+    if retcode == -100:
+        raise _MiyousheAuthenticationError("米游社登录状态已失效（业务码 -100）")
+    if not _response_ok(response):
+        raise ValueError(f"获取角色列表失败（HTTP {response_status}）")
+    if retcode != 0:
         raise ValueError(f"获取角色列表失败: {rsp.get('message')}")
 
-    data_list = rsp.get("data", {}).get("list", [])
+    data = rsp.get("data")
+    data_list = data.get("list", []) if isinstance(data, dict) else []
     roles = []
 
     if not data_list:
@@ -1293,6 +1419,9 @@ async def _do_sign(
         separators=(",", ":"),
     )
     sign_url = game_cfg["sign_url"]
+    # 被 -100 拒绝过的 cookie_token 候选本轮不再使用，避免多个候选之间
+    # 来回替换、重复提交已经确认失效的凭据。
+    rejected_cookie_tokens: set[str] = set()
 
     for attempt in range(CAPTCHA_MAX_RETRIES + 1):
         headers = BASE_HEADERS.copy()
@@ -1309,10 +1438,86 @@ async def _do_sign(
                 cookies=cookies,
                 timeout=30.0,
             )
-            rsp = _safe_json_parse(response)
+        # 先看 HTTP 状态：非 2xx 的合法 JSON 错误体不能按缺失 retcode 猜成成功。
+        response_status = _response_status(response)
+        if not _response_ok(response) and response_status != 401:
+            if response_status == 429:
+                return _SignOutcome(
+                    {
+                        "account": account,
+                        "game": game_cfg["name"],
+                        "platform": "米游社",
+                        "status": "风控",
+                        "reward": "",
+                        "reason": "签到接口请求过于频繁（HTTP 429）",
+                    },
+                    cookie,
+                )
+            logger.warning(
+                f"{account} {game_cfg['name']} 签到接口请求失败（HTTP {response_status}）"
+            )
+            return _SignOutcome(
+                {
+                    "account": account,
+                    "game": game_cfg["name"],
+                    "platform": "米游社",
+                    "status": "失败",
+                    "reward": "",
+                    "reason": f"签到接口请求失败（HTTP {response_status}）",
+                },
+                cookie,
+            )
 
-        retcode = rsp.get("retcode", 0)
-        data = rsp.get("data") or {}
+        if response_status == 401:
+            # 401 可能来自网关拒绝，也可能是带 -100 业务体的会话过期；
+            # 一律走受限认证恢复（不产生成功结果），有可用新凭据才重试。
+            rsp: dict[str, object] = {}
+            retcode: int | None = -100
+            data: dict[str, object] = {}
+        else:
+            rsp = _safe_json_parse(response)
+            retcode = _normalize_miyoushe_retcode(rsp.get("retcode"))
+            raw_data = rsp.get("data")
+            data = raw_data if isinstance(raw_data, dict) else {}
+
+            if retcode is None:
+                logger.warning(f"{account} {game_cfg['name']} 签到响应缺少有效业务码")
+                return _SignOutcome(
+                    {
+                        "account": account,
+                        "game": game_cfg["name"],
+                        "platform": "米游社",
+                        "status": "失败",
+                        "reward": "",
+                        "reason": "签到接口响应缺少有效状态码",
+                    },
+                    cookie,
+                )
+
+        # ---- 需要验证码（极验风控） ----
+        # 必须早于成功结算：retcode=0 同时携带 gt/challenge 仍是待验证。
+        if retcode != -100 and data.get("gt") and data.get("challenge"):
+            if attempt < CAPTCHA_MAX_RETRIES:
+                delay = random.uniform(*CAPTCHA_RETRY_DELAY)
+                logger.warning(
+                    f"{account} {game_cfg['name']} 触发验证码 "
+                    f"(第 {attempt + 1}/{CAPTCHA_MAX_RETRIES} 次)，"
+                    f"等待 {delay:.0f} 秒后重试"
+                )
+                await asyncio.sleep(delay)
+                continue
+            logger.warning(f"{account} {game_cfg['name']} 验证码重试耗尽，签到失败")
+            return _SignOutcome(
+                {
+                    "account": account,
+                    "game": game_cfg["name"],
+                    "platform": "米游社",
+                    "status": "风控",
+                    "reward": "",
+                    "reason": "触发极验验证码，重试次数耗尽",
+                },
+                cookie,
+            )
 
         # ---- 成功 ----
         if retcode == 0:
@@ -1334,7 +1539,9 @@ async def _do_sign(
             )
 
         # ---- 已签到 ----
-        if retcode == -5003 or "请勿重复签到" in rsp.get("message", ""):
+        if retcode != -100 and (
+            retcode == -5003 or "请勿重复签到" in rsp.get("message", "")
+        ):
             return _SignOutcome(
                 {
                     "account": account,
@@ -1352,6 +1559,9 @@ async def _do_sign(
             parsed = _parse_cookie(cookie)
             has_stoken = "stoken" in parsed
             has_v2 = "cookie_token_v2" in parsed
+            current_cookie_token = str(parsed.get("cookie_token") or "").strip()
+            if current_cookie_token:
+                rejected_cookie_tokens.add(current_cookie_token)
 
             refreshed = False
 
@@ -1369,27 +1579,35 @@ async def _do_sign(
                         stuid,
                         proxy=proxy,
                     )
-                    parsed["cookie_token"] = new_token
-                    if new_uid:
-                        _ensure_uid_aliases(parsed, new_uid)
-                    cookie = _build_cookie_str(parsed)
-                    refreshed = True
+                    new_token_text = str(new_token or "").strip()
+                    if new_token_text and new_token_text not in rejected_cookie_tokens:
+                        parsed["cookie_token"] = new_token_text
+                        if new_uid:
+                            _ensure_uid_aliases(parsed, new_uid)
+                        cookie = _build_cookie_str(parsed)
+                        refreshed = True
                 except Exception as e:
                     _log_miyoushe_exception("stoken 刷新失败", e)
 
             # 方式 2: 用 cookie_token_v2 替换 cookie_token
             if not refreshed and has_v2 and attempt < CAPTCHA_MAX_RETRIES:
-                logger.info(f"{account} {game_cfg['name']} 尝试用 cookie_token_v2 替代")
-                parsed["cookie_token"] = parsed["cookie_token_v2"]
-                cookie = _build_cookie_str(parsed)
-                refreshed = True
+                v2_candidate = str(parsed.get("cookie_token_v2") or "").strip()
+                if v2_candidate and v2_candidate not in rejected_cookie_tokens:
+                    logger.info(
+                        f"{account} {game_cfg['name']} 尝试用 cookie_token_v2 替代"
+                    )
+                    parsed["cookie_token"] = v2_candidate
+                    cookie = _build_cookie_str(parsed)
+                    refreshed = True
 
             # 方式 3: 用 ltoken 替换 cookie_token
             if not refreshed and "ltoken" in parsed and attempt < CAPTCHA_MAX_RETRIES:
-                logger.info(f"{account} {game_cfg['name']} 尝试用 ltoken 替代")
-                parsed["cookie_token"] = parsed["ltoken"]
-                cookie = _build_cookie_str(parsed)
-                refreshed = True
+                ltoken_candidate = str(parsed.get("ltoken") or "").strip()
+                if ltoken_candidate and ltoken_candidate not in rejected_cookie_tokens:
+                    logger.info(f"{account} {game_cfg['name']} 尝试用 ltoken 替代")
+                    parsed["cookie_token"] = ltoken_candidate
+                    cookie = _build_cookie_str(parsed)
+                    refreshed = True
 
             if refreshed:
                 cookies = parsed.copy()
@@ -1407,31 +1625,6 @@ async def _do_sign(
                 },
                 cookie,
             )
-
-        # ---- 需要验证码（极验风控） ----
-        if data.get("gt") and data.get("challenge"):
-            if attempt < CAPTCHA_MAX_RETRIES:
-                delay = random.uniform(*CAPTCHA_RETRY_DELAY)
-                logger.warning(
-                    f"{account} {game_cfg['name']} 触发验证码 "
-                    f"(第 {attempt + 1}/{CAPTCHA_MAX_RETRIES} 次)，"
-                    f"等待 {delay:.0f} 秒后重试"
-                )
-                await asyncio.sleep(delay)
-                continue
-            else:
-                logger.warning(f"{account} {game_cfg['name']} 验证码重试耗尽，签到失败")
-                return _SignOutcome(
-                    {
-                        "account": account,
-                        "game": game_cfg["name"],
-                        "platform": "米游社",
-                        "status": "风控",
-                        "reward": "",
-                        "reason": "触发极验验证码，重试次数耗尽",
-                    },
-                    cookie,
-                )
 
         # ---- retcode 1034：高频风控 ----
         if retcode == 1034:

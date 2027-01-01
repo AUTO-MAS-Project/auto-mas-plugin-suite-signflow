@@ -67,6 +67,9 @@ _MIYOUSHE_COOKIE_FIELDS = frozenset(
     }
 )
 _AUTH_EXPIRED_RETCODES = frozenset({"-100", "10001"})
+# 只把已经确认表示「账号未开通/不可用」的业务码归为跳过；不确定的业务拒绝
+# 一律按可重试失败处理，避免上游 5xx/临时拒绝被静默计成完成。
+_ACCOUNT_UNAVAILABLE_RETCODES: frozenset[str] = frozenset()
 
 
 class CloudGenshinUnavailableError(ValueError):
@@ -188,6 +191,10 @@ async def _request_json(
         cookies=dict(cookies) if cookies is not None else None,
         timeout=30.0,
     )
+    if not response.is_success:
+        raise CloudGenshinBusinessError(
+            f"云原神接口请求失败（HTTP {response.status_code}）"
+        )
     text = response.text.strip()
     if not text:
         raise ValueError("云原神接口返回空响应，疑似被风控")
@@ -273,11 +280,14 @@ async def _prepare_cloud_genshin_credential(
         cookies=cookies,
     )
     if payload.get("retcode") not in (0, "0"):
-        if str(payload.get("retcode")).strip() in _AUTH_EXPIRED_RETCODES:
+        retcode_text = str(payload.get("retcode")).strip()
+        if retcode_text in _AUTH_EXPIRED_RETCODES:
             raise CloudGenshinAuthenticationError("米游社凭据已失效，无法登录云原神")
-        # 云原神是米游社凭据的自动附加能力。除明确认证失效外，上游的
-        # 业务拒绝通常表示账号未开通或不可用，不应拖累普通游戏签到。
-        raise CloudGenshinUnavailableError("当前米游社账号无法使用云原神，已跳过")
+        if retcode_text in _ACCOUNT_UNAVAILABLE_RETCODES:
+            raise CloudGenshinUnavailableError("当前米游社账号无法使用云原神，已跳过")
+        raise CloudGenshinBusinessError(
+            f"云原神 Web 登录失败（错误码 {retcode_text or '未知'}）"
+        )
     data = payload.get("data")
     combo_token = data.get("combo_token") if isinstance(data, Mapping) else None
     open_id = (
@@ -370,7 +380,7 @@ def _result(
         account=f"{account_name}/云原神",
         account_uid=account_uid,
         game="云原神",
-        platform="米游社",
+        platform="云原神",
         status=status,
         reward=reward,
         reason=reason,
@@ -401,26 +411,19 @@ async def cloud_genshin_sign_in(
                 proxy=resolved_proxy,
             )
             headers = _headers(credential)
-            try:
-                before = await _query_free_time(client, headers)
-                notification_ids = await _list_notification_ids(client, headers)
-                for index, notification_id in enumerate(notification_ids):
-                    await _ack_notification(
-                        client,
-                        headers,
-                        notification_id,
-                    )
-                    if index + 1 < len(notification_ids):
-                        await asyncio.sleep(1.0)
-                if notification_ids:
+            before = await _query_free_time(client, headers)
+            notification_ids = await _list_notification_ids(client, headers)
+            for index, notification_id in enumerate(notification_ids):
+                await _ack_notification(
+                    client,
+                    headers,
+                    notification_id,
+                )
+                if index + 1 < len(notification_ids):
                     await asyncio.sleep(1.0)
-                after = await _query_free_time(client, headers)
-            except CloudGenshinBusinessError as error:
-                if from_miyoushe_cookie:
-                    raise CloudGenshinUnavailableError(
-                        "当前米游社账号无法使用云原神，已跳过"
-                    ) from error
-                raise
+            if notification_ids:
+                await asyncio.sleep(1.0)
+            after = await _query_free_time(client, headers)
 
         gained = calculate_cloud_genshin_gain(before, after)
         return [

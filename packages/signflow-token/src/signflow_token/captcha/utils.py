@@ -34,6 +34,7 @@ import time
 from typing import Any
 
 from .consts import RSA_KEY_E, RSA_KEY_N
+from .errors import CaptchaError
 
 _ALPHABET = string.ascii_lowercase + string.digits
 
@@ -60,8 +61,13 @@ def get_guid() -> str:
 def geetest_rsa_enc(plaintext: str) -> str:
     """用固定公钥加密明文，返回偶数长度 hex。"""
 
-    from Crypto.Cipher import PKCS1_v1_5
-    from Crypto.PublicKey import RSA
+    try:
+        from Crypto.Cipher import PKCS1_v1_5
+        from Crypto.PublicKey import RSA
+    except ImportError as error:
+        raise CaptchaError(
+            "本地缺少验证码加密依赖（pycryptodome），请使用人工验证"
+        ) from error
 
     public_key = RSA.construct((RSA_KEY_N, RSA_KEY_E))
     cipher = PKCS1_v1_5.new(public_key)
@@ -73,8 +79,13 @@ def geetest_rsa_enc(plaintext: str) -> str:
 def geetest_m(track: dict[str, Any]) -> str:
     """把轨迹 JSON 压成极验的 w 参数。"""
 
-    from Crypto.Cipher import AES
-    from Crypto.Util.Padding import pad
+    try:
+        from Crypto.Cipher import AES
+        from Crypto.Util.Padding import pad
+    except ImportError as error:
+        raise CaptchaError(
+            "本地缺少验证码加密依赖（pycryptodome），请使用人工验证"
+        ) from error
 
     key = get_guid()
     rsa_hex = geetest_rsa_enc(key)

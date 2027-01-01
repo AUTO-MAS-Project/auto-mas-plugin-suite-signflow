@@ -115,11 +115,21 @@ class ActivityCollector:
     失败快照，避免接口把异常直接抛给前端。
     """
 
-    __slots__ = ("_cache", "_invalidate", "_lock", "_revision", "_subscriptions")
+    __slots__ = (
+        "_cache",
+        "_invalidate",
+        "_lifecycle",
+        "_lock",
+        "_revision",
+        "_stopped",
+        "_subscriptions",
+    )
 
     def __init__(self) -> None:
         self._cache: dict[_ActivityCacheKey, _ActivityCacheEntry] = {}
         self._revision = 0
+        self._lifecycle = 0
+        self._stopped = False
         self._subscriptions: list[tuple[Any, dict[str, str]]] = []
         self._lock = asyncio.Lock()
 
@@ -142,12 +152,20 @@ class ActivityCollector:
         账号一改代数就变，旧缓存自然不会再命中。
         """
 
-        self.detach()
+        self._disconnect_subscriptions()
+        self._stopped = False
+        self._lifecycle += 1
         self._invalidate(None, None)
 
     def detach(self) -> None:
-        """解除全部配置信号订阅；未订阅时直接返回。"""
+        """解除全部配置信号订阅并清空缓存，保留当前代数供重挂接。"""
 
+        self._disconnect_subscriptions()
+        self._stopped = True
+        self._lifecycle += 1
+        self._invalidate(None, None)
+
+    def _disconnect_subscriptions(self) -> None:
         for node, options in self._subscriptions:
             try:
                 node.disconnect(self._invalidate, **options)
@@ -165,8 +183,15 @@ class ActivityCollector:
     ) -> tuple[CommunityActivitySnapshot, ...]:
         """按账号缓存便笺；并发查询等待后仅补查尚未缓存的账号。"""
 
+        # 调用方可能传一次性迭代器；跨重试复用前先固化，避免重选账号时被耗尽。
+        requested_ids = None if account_ids is None else tuple(account_ids)
+        if self._stopped:
+            raise ValueError("日常便笺插件已停用，无法查询日常便笺")
+        lifecycle = self._lifecycle
         async with self._lock:
             while True:
+                if self._stopped or lifecycle != self._lifecycle:
+                    raise ValueError("日常便笺插件已停用，本次查询已终止")
                 try:
                     community = _community()
                 except Exception as error:
@@ -174,8 +199,9 @@ class ActivityCollector:
                         "游戏社区核心插件未启用，无法查询日常便笺"
                     ) from error
                 generation = community.revision()
+                self._prune_cache(generation)
                 selected_ids = tuple(
-                    item.uid for item in self._selected_accounts(account_ids)
+                    item.uid for item in self._selected_accounts(requested_ids)
                 )
                 now = monotonic()
                 results: dict[str, tuple[CommunityActivitySnapshot, ...]] = {}
@@ -192,10 +218,20 @@ class ActivityCollector:
                 resolved_proxy = proxy if proxy is not None else community.proxy()
                 try:
                     collected = await self.collect(missing_ids, proxy=resolved_proxy)
-                except ValueError:
+                except ValueError as error:
+                    if self._query_aborted(lifecycle):
+                        raise ValueError(
+                            "日常便笺插件已停用，本次查询已终止"
+                        ) from error
+                    if self._revision_changed(community, generation, revision):
+                        continue
                     raise
                 except Exception as error:
-                    if revision != self._revision:
+                    if self._query_aborted(lifecycle):
+                        raise ValueError(
+                            "日常便笺插件已停用，本次查询已终止"
+                        ) from error
+                    if self._revision_changed(community, generation, revision):
                         continue
                     logger.warning(
                         format_exception_reason(
@@ -213,11 +249,19 @@ class ActivityCollector:
                                 for frame in traceback.extract_tb(error.__traceback__)
                             )
                         )
+                    if self._revision_changed(community, generation, revision):
+                        continue
+                    if self._query_aborted(lifecycle):
+                        raise ValueError(
+                            "日常便笺插件已停用，本次查询已终止"
+                        ) from error
                     collected = self.failures(missing_ids)
                     if not collected:
                         raise
                 # 等待上游期间账号可能被删除、修改；旧响应不能进入新配置的缓存
-                if revision != self._revision:
+                if self._query_aborted(lifecycle):
+                    raise ValueError("日常便笺插件已停用，本次查询已终止")
+                if self._revision_changed(community, generation, revision):
                     continue
                 by_account: dict[str, list[CommunityActivitySnapshot]] = {
                     uid: [] for uid in missing_ids
@@ -241,6 +285,35 @@ class ActivityCollector:
                     )
                     results[account_uid] = items
                 return tuple(item for uid in selected_ids for item in results[uid])
+
+    def _query_aborted(self, lifecycle: int) -> bool:
+        """停用或重新挂接会使旧生命周期里的在途查询终止，不能回填缓存。"""
+
+        return self._stopped or lifecycle != self._lifecycle
+
+    def _revision_changed(
+        self, community: Any, generation: int, local_revision: int
+    ) -> bool:
+        """本地解订/失效或核心账号代数变化都使旧响应作废。"""
+
+        if local_revision != self._revision:
+            return True
+        try:
+            return _community().revision() != generation
+        except Exception:
+            # 核心门面不可读时不能把旧响应当作当前账号的结果；回到循环顶部
+            # 再由既有的「未启用」错误路径报告。
+            return True
+
+    def _prune_cache(self, generation: int) -> None:
+        """切换到新账号代数时清掉旧代条目，避免已删除账号快照滞留。"""
+
+        current = monotonic()
+        self._cache = {
+            key: entry
+            for key, entry in self._cache.items()
+            if key[0] == generation and entry.expires_at > current
+        }
 
     async def collect(
         self,
@@ -408,14 +481,16 @@ class ActivityCollector:
     def _selected_accounts(self, account_ids: Sequence[str] | None) -> tuple[Any, ...]:
         """按账号组顺序取账号投影；指定了不存在的账号组时抛 ValueError。"""
 
+        raw_ids = tuple(account_ids or ())
         requested_ids = {
-            str(account_id).strip()
-            for account_id in (account_ids or ())
-            if str(account_id).strip()
+            str(account_id).strip() for account_id in raw_ids if str(account_id).strip()
         }
         accounts = tuple(_community().accounts())
-        if not requested_ids:
+        if not raw_ids:
             return accounts
+        if not requested_ids:
+            # 非空但全是空白的筛选不能静默扩大成“全部账号”。
+            raise ValueError("未找到指定的游戏社区账号组")
         selected = tuple(item for item in accounts if item.uid in requested_ids)
         if {item.uid for item in selected} != requested_ids:
             raise ValueError("未找到指定的游戏社区账号组")
