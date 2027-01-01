@@ -103,6 +103,21 @@ def _safe_json(response: httpx.Response) -> dict[str, object]:
             f"库街区返回了非 JSON 响应（HTTP {status}），疑似风控或服务维护"
         ) from exc
     if not isinstance(data, dict):
+        # 合法 JSON 但不是对象（如 `"安全验证"`、`[]`）同样要按状态分类，
+        # 不能退化成普通解析错误让角色循环继续请求。
+        if status == 429:
+            raise _KuroRiskError("库街区请求过于频繁或触发风控（HTTP 429），请稍后重试")
+        if status == 401:
+            raise _KuroAuthError("库街区登录凭据已失效（HTTP 401），请重新登录")
+        if status == 403:
+            preview = ""
+            try:
+                preview = response.text[:512].lower()
+            except Exception:
+                pass
+            if any(marker in preview for marker in _KURO_RISK_MARKERS):
+                raise _KuroRiskError("库街区请求被风控或安全校验拦截，请稍后重试")
+            raise _KuroAuthError("库街区登录凭据无权访问或已失效，请重新登录")
         raise ValueError("库街区返回了异常响应格式，疑似风控或服务维护")
     return data
 
@@ -211,6 +226,23 @@ def _kuro_result_status(error: Exception) -> str:
     """将库街区领域异常映射为现有通知结果状态。"""
 
     return "风控" if isinstance(error, _KuroRiskError) else "失败"
+
+
+def _kuro_sign_reward_from_response(rsp: dict[str, object]) -> str:
+    """从签到回包的 data.rewardName/rewardCnt 兜底读取奖励文案。"""
+
+    data = rsp.get("data", {})
+    if not isinstance(data, dict):
+        return ""
+    reward_name = str(data.get("rewardName") or "").strip()
+    if not reward_name:
+        return ""
+    reward_cnt = data.get("rewardCnt", 1)
+    try:
+        count = int(reward_cnt)
+    except (TypeError, ValueError):
+        count = 1
+    return f"{reward_name}x{count}"
 
 
 def _kuro_response_message(data: dict[str, object], fallback: str) -> str:
@@ -946,7 +978,8 @@ async def _do_sign(
             "game": game_cfg["name"],
             "platform": "库街区",
             "status": "成功",
-            "reward": "",
+            # 先用签到回包自带的奖励兜底，奖励记录查询中断时不丢展示信息。
+            "reward": _kuro_sign_reward_from_response(rsp),
             "reason": "",
         }
         try:
@@ -962,13 +995,6 @@ async def _do_sign(
             )
         except (_KuroAuthError, _KuroRiskError) as error:
             raise _KuroRewardInterrupted(result, error) from error
-        if not reward:
-            data = rsp.get("data", {})
-            if isinstance(data, dict):
-                reward_name = data.get("rewardName", "")
-                reward_cnt = data.get("rewardCnt", 1)
-                if reward_name:
-                    reward = f"{reward_name}x{reward_cnt}"
         logger.info(f"{account} {game_cfg['name']} 签到成功")
         result["reward"] = reward
         return result

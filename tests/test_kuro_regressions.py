@@ -190,3 +190,72 @@ def test_reward_auth_failure_keeps_sign_result_and_stops(monkeypatch: Any) -> No
     assert second["game"] == "鸣潮"
     assert second["status"] == "失败"
     assert "未执行" in str(second["reason"])
+
+
+def test_reward_interruption_keeps_reward_from_sign_response(monkeypatch: Any) -> None:
+    """奖励查询中断时保留签到回包已给的奖励，不再丢成空串。"""
+
+    async def fake_user_info(*_args: Any, **_kwargs: Any) -> dict[str, str]:
+        return {"userId": "u1", "nickName": "主号"}
+
+    async def fake_role_list(*_args: Any, **_kwargs: Any):
+        return [_role("2", "s1", "r1")]
+
+    async def fake_reward(*_args: Any, **_kwargs: Any) -> str:
+        raise kuro._KuroRiskError("库街区请求触发风控")
+
+    async def fake_community(**_kwargs: Any) -> dict[str, object]:
+        raise AssertionError("社区打卡不应执行")
+
+    async def no_sleep(_delay: float) -> None:
+        return None
+
+    class _SignClient:
+        async def __aenter__(self) -> "_SignClient":
+            return self
+
+        async def __aexit__(self, *_args: object) -> bool:
+            return False
+
+        async def post(self, url: str, **kwargs: object):
+            del kwargs
+            assert url == kuro.SIGN_URL
+            return httpx.Response(
+                200,
+                json={
+                    "code": 200,
+                    "data": {"rewardName": "库洛币", "rewardCnt": 20},
+                },
+            )
+
+    monkeypatch.setattr(kuro, "_get_user_info", fake_user_info)
+    monkeypatch.setattr(kuro, "_get_role_list", fake_role_list)
+    monkeypatch.setattr(kuro, "_get_kuro_sign_reward", fake_reward)
+    monkeypatch.setattr(kuro, "_do_community_sign", fake_community)
+    monkeypatch.setattr(kuro.asyncio, "sleep", no_sleep)
+    monkeypatch.setattr(kuro, "create_community_client", lambda **kwargs: _SignClient())
+
+    results = asyncio.run(kuro.kuro_sign_in("token", enabled_games=frozenset({"2"})))
+
+    assert len(results) == 1
+    row = results[0]
+    assert "游戏签到已完成" in str(row["reason"])
+    assert "未执行" in str(row["reason"])
+    details = row.get("details") or []
+    game_detail = next(item for item in details if item.get("kind") == "game")
+    assert game_detail["reward"] == "库洛币x20"
+
+
+def test_safe_json_non_dict_payload_follows_http_classification() -> None:
+    """合法 JSON 但非对象时同样按 401/429/403 分类，不退化为普通错误。"""
+
+    with pytest.raises(kuro._KuroAuthError, match="401"):
+        kuro._safe_json(httpx.Response(401, json="安全验证"))
+    with pytest.raises(kuro._KuroRiskError, match="429"):
+        kuro._safe_json(httpx.Response(429, json=[]))
+    with pytest.raises(kuro._KuroRiskError):
+        kuro._safe_json(httpx.Response(403, json="安全验证"))
+    with pytest.raises(kuro._KuroAuthError):
+        kuro._safe_json(httpx.Response(403, json="forbidden"))
+    with pytest.raises(ValueError, match="异常响应格式"):
+        kuro._safe_json(httpx.Response(200, json=[]))
