@@ -1832,7 +1832,15 @@ def _format_taygedo_rewards(payload: Mapping[str, object], day_index: int) -> st
             for key in ("day", "days", "signDay")
         )
     ]
-    selected = dated or ([rewards[day - 1]] if day <= len(rewards) else rewards)
+    has_date_fields = any(
+        any(key in reward for key in ("day", "days", "signDay")) for reward in rewards
+    )
+    if has_date_fields:
+        # 带日期字段的表按日期精确取；当天没有就返回空，不能按位置借别的日期。
+        selected = dated
+    else:
+        # 只有完全不带日期字段的旧列表才允许按位置取一天，越界返回空。
+        selected = [rewards[day - 1]] if 1 <= day <= len(rewards) else []
     parts: list[str] = []
     for reward in selected:
         name = next(
@@ -1955,14 +1963,13 @@ def _is_game_signed(state: Mapping[str, object]) -> bool:
             return value
         if isinstance(value, (int, float)):
             return value != 0
-        if isinstance(value, str) and value.strip().lower() in {
-            "1",
-            "true",
-            "yes",
-            "signed",
-            "already",
-        }:
-            return True
+        if isinstance(value, str):
+            text = value.strip().lower()
+            if text in {"0", "false", "no", ""}:
+                # 显式否定优先于其它版本字段的肯定值，不能继续看后面的键。
+                return False
+            if text in {"1", "true", "yes", "signed", "already"}:
+                return True
     return False
 
 
@@ -2307,7 +2314,7 @@ def _to_int(value: object) -> int:
 
 
 def _to_optional_int(value: object) -> int | None:
-    if value in (None, ""):
+    if isinstance(value, bool) or value in (None, ""):
         return None
     try:
         return int(value)

@@ -217,6 +217,9 @@ class GachaStore:
             logger.warning(
                 f"抽卡记录存档有 {self._skipped} 条记录无法识别，已跳过；下次写回前会先备份原件"
             )
+        # 兼容旧档中混合的 T/空格时间：模型加载时已规范为空格，读取时
+        # 同步按规范时间倒序，查询页的保底距离才不会沿用旧排序。
+        records.sort(key=_sort_key, reverse=True)
         return records
 
     def write(self, records: Iterable[GachaRecord]) -> None:

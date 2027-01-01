@@ -534,9 +534,14 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
           if (check.fallbackValid) push("fallbackTime", "fallback_time", check.fallbackValid);
         } else {
           if (!check.fallbackValid) return;
-          if (settings.fallbackEnabled && check.timeValid && check.fallbackTime <= check.time) {
-            signSettingsFallbackError.value = t(props.panel, "panel.settings.fallbackAfterSign", "兜底时间需晚于签到时间");
-            return;
+          if (settings.fallbackEnabled) {
+            // 兜底开启时必须按完整组合校验，主签到时间非法时不得单独提交
+            // 兜底时间，避免保存出调度器无法执行的矛盾配置。
+            if (!check.timeValid) return;
+            if (check.fallbackTime <= check.time) {
+              signSettingsFallbackError.value = t(props.panel, "panel.settings.fallbackAfterSign", "兜底时间需晚于签到时间");
+              return;
+            }
           }
           push("fallbackTime", "fallback_time", check.fallbackValid);
           if (check.timeValid) push("time", "time", check.timeValid);

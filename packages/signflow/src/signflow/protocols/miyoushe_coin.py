@@ -505,9 +505,12 @@ async def run_miyoushe_coin_tasks(
     except VerificationRequired as error:
         diagnostics = error.diagnostics()
         logger.warning(f"[{name}] 米游币讨论区签到触发人机验证（{diagnostics}）")
+        # 任务可能跨北京时间零点：熔断日期按触发验证时的业务日计算，
+        # 不能沿用任务入口的旧日期，否则新一天不会命中熔断。
+        blocked_day = _today()
         if on_coin_blocked is not None:
             try:
-                await on_coin_blocked(today)
+                await on_coin_blocked(blocked_day)
             except Exception:
                 logger.exception(f"[{name}] 记录米游币待验证状态失败")
         return _build_result(

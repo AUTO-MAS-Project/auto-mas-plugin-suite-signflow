@@ -73,22 +73,51 @@ def _log_kuro_exception(stage: str, error: Exception) -> str:
 def _safe_json(response: httpx.Response) -> dict[str, object]:
     """解析库街区响应；非 JSON（通常是风控/维护页）时给出可读错误。"""
 
+    status = response.status_code
+    # 先按明确 HTTP 状态分类，空体或 HTML 的 401/429 也不能退化成普通
+    # 解析错误而继续请求其余角色。
+    if status == 429:
+        raise _KuroRiskError("库街区请求过于频繁或触发风控（HTTP 429），请稍后重试")
+    if status == 401:
+        raise _KuroAuthError("库街区登录凭据已失效（HTTP 401），请重新登录")
     try:
         data = response.json()
     except ValueError as exc:
+        preview = ""
         try:
-            response_preview = response.text[:512].lower()
+            preview = response.text[:512].lower()
         except Exception:
-            response_preview = ""
+            pass
         if any(
-            marker in response_preview
+            marker in preview
             for marker in ("captcha", "geetest", "安全验证", "风控", "challenge")
         ):
             raise _KuroRiskError("库街区请求触发风控或安全验证，请稍后重试") from exc
+        if status == 403:
+            if any(marker in preview for marker in _KURO_RISK_MARKERS):
+                raise _KuroRiskError(
+                    "库街区请求被风控或安全校验拦截，请稍后重试"
+                ) from exc
+            raise _KuroAuthError("库街区登录凭据无权访问或已失效，请重新登录") from exc
         raise ValueError(
-            f"库街区返回了非 JSON 响应（HTTP {response.status_code}），疑似风控或服务维护"
+            f"库街区返回了非 JSON 响应（HTTP {status}），疑似风控或服务维护"
         ) from exc
     if not isinstance(data, dict):
+        # 合法 JSON 但不是对象（如 `"安全验证"`、`[]`）同样要按状态分类，
+        # 不能退化成普通解析错误让角色循环继续请求。
+        if status == 429:
+            raise _KuroRiskError("库街区请求过于频繁或触发风控（HTTP 429），请稍后重试")
+        if status == 401:
+            raise _KuroAuthError("库街区登录凭据已失效（HTTP 401），请重新登录")
+        if status == 403:
+            preview = ""
+            try:
+                preview = response.text[:512].lower()
+            except Exception:
+                pass
+            if any(marker in preview for marker in _KURO_RISK_MARKERS):
+                raise _KuroRiskError("库街区请求被风控或安全校验拦截，请稍后重试")
+            raise _KuroAuthError("库街区登录凭据无权访问或已失效，请重新登录")
         raise ValueError("库街区返回了异常响应格式，疑似风控或服务维护")
     return data
 
@@ -105,6 +134,15 @@ class _KuroAuthError(ValueError):
 
 class _KuroRiskError(ValueError):
     """库街区请求被风控或安全校验拦截。"""
+
+
+class _KuroRewardInterrupted(Exception):
+    """奖励查询鉴权/风控失败：保留本次已取得的签到结果并停止后续请求。"""
+
+    def __init__(self, result: dict[str, object], cause: Exception) -> None:
+        super().__init__(str(cause))
+        self.result = result
+        self.cause = cause
 
 
 _KURO_RISK_MARKERS = (
@@ -190,6 +228,23 @@ def _kuro_result_status(error: Exception) -> str:
     return "风控" if isinstance(error, _KuroRiskError) else "失败"
 
 
+def _kuro_sign_reward_from_response(rsp: dict[str, object]) -> str:
+    """从签到回包的 data.rewardName/rewardCnt 兜底读取奖励文案。"""
+
+    data = rsp.get("data", {})
+    if not isinstance(data, dict):
+        return ""
+    reward_name = str(data.get("rewardName") or "").strip()
+    if not reward_name:
+        return ""
+    reward_cnt = data.get("rewardCnt", 1)
+    try:
+        count = int(reward_cnt)
+    except (TypeError, ValueError):
+        count = 1
+    return f"{reward_name}x{count}"
+
+
 def _kuro_response_message(data: dict[str, object], fallback: str) -> str:
     """读取接口给出的短错误信息，不回显完整响应正文。"""
 
@@ -263,6 +318,29 @@ def _normalise_kuro_role(
         if role.get(key) not in (None, ""):
             role[key] = str(role[key]).strip()
     return role
+
+
+def _deduplicate_kuro_roles(
+    roles: list[dict[str, object]],
+) -> list[dict[str, object]]:
+    """按游戏+服务器+角色 ID 保序去重；不同服务器同 ID 角色保留。"""
+
+    seen: set[tuple[str, str, str]] = set()
+    unique: list[dict[str, object]] = []
+    for role in roles:
+        if role.get("_queryError"):
+            unique.append(role)
+            continue
+        key = (
+            str(role.get("gameId") or ""),
+            str(role.get("serverId") or ""),
+            str(role.get("roleId") or ""),
+        )
+        if not key[2] or key in seen:
+            continue
+        seen.add(key)
+        unique.append(role)
+    return unique
 
 
 def _kuro_game_failure_results(
@@ -461,6 +539,7 @@ async def kuro_sign_in(
                 client,
                 game_ids=active_game_ids,
             )
+            roles = _deduplicate_kuro_roles(roles)
         except Exception as e:
             reason = _log_kuro_exception("获取库街区游戏角色失败", e)
             return _kuro_game_failure_results(
@@ -546,6 +625,40 @@ async def kuro_sign_in(
                     distinct_id=distinct_id,
                 )
                 results.append(sign_result)
+            except _KuroRewardInterrupted as interrupted:
+                error = interrupted.cause
+                results.append(interrupted.result)
+                reason = _log_kuro_exception(
+                    f"{game_cfg['name']}签到奖励查询失败",
+                    error,
+                )
+                community_result = {
+                    "status": _kuro_result_status(error),
+                    "reason": f"未执行，{reason}",
+                }
+                # 当前签到结果已保留；奖励查询的认证/风控失败仍停止后续
+                # 角色与社区打卡，避免继续使用已失效会话。
+                for remaining_role in signable_roles[index + 1 :]:
+                    remaining_game_id = str(remaining_role.get("gameId", ""))
+                    remaining_cfg = GAME_CONFIG.get(remaining_game_id)
+                    if remaining_cfg is None:
+                        continue
+                    remaining_role_id = remaining_role.get("roleId", "")
+                    remaining_account = (
+                        f"{nick_name}/{remaining_role.get('roleName', '')}"
+                        f"({remaining_role_id})"
+                        if remaining_role_id
+                        else f"{nick_name}/库街区"
+                    )
+                    results.append(
+                        _kuro_role_failure_result(
+                            remaining_account,
+                            remaining_cfg["name"],
+                            reason,
+                            status=_kuro_result_status(error),
+                        )
+                    )
+                break
             except (_KuroAuthError, _KuroRiskError) as e:
                 reason = _log_kuro_exception(
                     f"{game_cfg['name']}签到失败",
@@ -749,7 +862,7 @@ async def _get_role_list(
             reason = _log_kuro_exception(f"获取{game_name}角色失败", e)
             all_roles.append({"gameId": game_id, "_queryError": reason})
 
-    return all_roles
+    return _deduplicate_kuro_roles(all_roles)
 
 
 async def _get_kuro_sign_reward(
@@ -781,6 +894,10 @@ async def _get_kuro_sign_reward(
         )
         rsp = _safe_json(response)
         _raise_kuro_response_error(response, rsp, "获取库街区签到奖励")
+    except (_KuroAuthError, _KuroRiskError):
+        # 奖励查询的认证/风控失败是停止信号，必须交回主循环，不能降级
+        # 成空奖励后继续打其它角色与社区接口。
+        raise
     except Exception as e:
         logger.debug(f"获取库街区签到奖励失败: {e}")
         return ""
@@ -856,52 +973,57 @@ async def _do_sign(
     )
 
     if _is_kuro_code(code, 200):
-        reward = await _get_kuro_sign_reward(
-            token,
-            dev_code,
-            distinct_id,
-            game_id,
-            server_id,
-            role_id,
-            user_id,
-            client,
-        )
-        if not reward:
-            data = rsp.get("data", {})
-            if isinstance(data, dict):
-                reward_name = data.get("rewardName", "")
-                reward_cnt = data.get("rewardCnt", 1)
-                if reward_name:
-                    reward = f"{reward_name}x{reward_cnt}"
-        logger.info(f"{account} {game_cfg['name']} 签到成功")
-        return {
+        result: dict[str, object] = {
             "account": account,
             "game": game_cfg["name"],
             "platform": "库街区",
             "status": "成功",
-            "reward": reward,
+            # 先用签到回包自带的奖励兜底，奖励记录查询中断时不丢展示信息。
+            "reward": _kuro_sign_reward_from_response(rsp),
             "reason": "",
         }
+        try:
+            reward = await _get_kuro_sign_reward(
+                token,
+                dev_code,
+                distinct_id,
+                game_id,
+                server_id,
+                role_id,
+                user_id,
+                client,
+            )
+        except (_KuroAuthError, _KuroRiskError) as error:
+            raise _KuroRewardInterrupted(result, error) from error
+        logger.info(f"{account} {game_cfg['name']} 签到成功")
+        if reward:
+            result["reward"] = reward
+        return result
     elif _is_kuro_code(code, 1511):
-        reward = await _get_kuro_sign_reward(
-            token,
-            dev_code,
-            distinct_id,
-            game_id,
-            server_id,
-            role_id,
-            user_id,
-            client,
-        )
-        # 今日已签到
-        return {
+        result = {
             "account": account,
             "game": game_cfg["name"],
             "platform": "库街区",
             "status": "已签到",
-            "reward": reward,
+            "reward": "",
             "reason": "",
         }
+        try:
+            reward = await _get_kuro_sign_reward(
+                token,
+                dev_code,
+                distinct_id,
+                game_id,
+                server_id,
+                role_id,
+                user_id,
+                client,
+            )
+        except (_KuroAuthError, _KuroRiskError) as error:
+            raise _KuroRewardInterrupted(result, error) from error
+        # 今日已签到
+        result["reward"] = reward
+        return result
     else:
         message = _kuro_response_message(rsp, f"错误码 {code}")
         logger.warning(f"{account} {game_cfg['name']} 签到失败: {message}")

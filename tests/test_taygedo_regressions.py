@@ -555,3 +555,73 @@ def test_role_rename_after_refresh_retries_by_role_id_not_display_name(
     assert by_game["异环"]["status"] == "成功"
     assert by_game["异环"]["reward"] == "B奖励"
     assert all("_roleKey" not in row for row in results)
+
+
+def test_dated_reward_table_never_borrows_another_day() -> None:
+    """带日期字段的奖励表按日期精确取：指定日无匹配返回空，不按位置借。"""
+
+    payload = {
+        "items": [
+            {"day": 1, "name": "A", "num": 1},
+            {"day": 3, "name": "B", "num": 2},
+        ]
+    }
+
+    assert taygedo._format_taygedo_rewards(payload, 0) == "A"
+    assert taygedo._format_taygedo_rewards(payload, 1) == ""
+    assert taygedo._format_taygedo_rewards(payload, 2) == "B×2"
+    # 完全没有日期字段的旧表仍按位置取；越界返回空而不是拼全表。
+    legacy = {"items": [{"name": "A"}, {"name": "B"}]}
+    assert taygedo._format_taygedo_rewards(legacy, 1) == "B"
+    assert taygedo._format_taygedo_rewards(legacy, 5) == ""
+
+
+def test_cloud_duration_booleans_are_not_numbers(monkeypatch: Any) -> None:
+    """时长字段给布尔值时按缺失处理，不得确认成功或显示 0。"""
+
+    assert taygedo._to_optional_int(True) is None
+    assert taygedo._to_optional_int(False) is None
+
+    class _Client:
+        async def __aenter__(self) -> "_Client":
+            return self
+
+        async def __aexit__(self, *_args: object) -> bool:
+            return False
+
+        async def post(self, url: str, **kwargs: object):
+            del url, kwargs
+            return httpx.Response(
+                200,
+                json={
+                    "code": 0,
+                    "result": {
+                        "perDayFirstLoginGiveDuration": True,
+                        "remainedDuration": False,
+                    },
+                },
+            )
+
+    monkeypatch.setattr(taygedo, "create_community_client", lambda **kwargs: _Client())
+
+    duration = asyncio.run(taygedo.get_cloud_duration("t", "u", "d"))
+
+    assert duration == {"gave": None, "remained": None}
+    verified, completed, reason = taygedo._verify_cloud_duration(
+        before=None,
+        duration=duration,
+    )
+
+    assert verified is False
+    assert completed is False
+    assert "无法确认" in reason
+
+
+def test_explicit_negative_sign_state_wins_over_later_fields() -> None:
+    """todaySign="0" 立即判未签，不被后续版本字段的肯定值覆盖。"""
+
+    assert taygedo._is_game_signed({"todaySign": "0", "signed": 1}) is False
+    assert taygedo._is_game_signed({"todaySign": 0, "signed": "true"}) is False
+    assert taygedo._is_game_signed({"todaySign": "false"}) is False
+    assert taygedo._is_game_signed({"todaySign": "1"}) is True
+    assert taygedo._is_game_signed({"signed": "yes"}) is True

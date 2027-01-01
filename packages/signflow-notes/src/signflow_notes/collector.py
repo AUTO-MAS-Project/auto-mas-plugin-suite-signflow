@@ -481,14 +481,16 @@ class ActivityCollector:
     def _selected_accounts(self, account_ids: Sequence[str] | None) -> tuple[Any, ...]:
         """按账号组顺序取账号投影；指定了不存在的账号组时抛 ValueError。"""
 
+        raw_ids = tuple(account_ids or ())
         requested_ids = {
-            str(account_id).strip()
-            for account_id in (account_ids or ())
-            if str(account_id).strip()
+            str(account_id).strip() for account_id in raw_ids if str(account_id).strip()
         }
         accounts = tuple(_community().accounts())
-        if not requested_ids:
+        if not raw_ids:
             return accounts
+        if not requested_ids:
+            # 非空但全是空白的筛选不能静默扩大成“全部账号”。
+            raise ValueError("未找到指定的游戏社区账号组")
         selected = tuple(item for item in accounts if item.uid in requested_ids)
         if {item.uid for item in selected} != requested_ids:
             raise ValueError("未找到指定的游戏社区账号组")

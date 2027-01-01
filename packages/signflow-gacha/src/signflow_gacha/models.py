@@ -29,7 +29,7 @@ from __future__ import annotations
 
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 __all__ = ["GachaGame", "GachaRecord"]
 
@@ -61,3 +61,10 @@ class GachaRecord(BaseModel):
     lang: str = Field(default="zh-cn", max_length=20)
     isFree: bool = False
     kind: str = Field(default="", max_length=60)
+
+    @field_validator("time")
+    @classmethod
+    def normalize_time(cls, value: str) -> str:
+        """统一为空格分隔，保证跨格式倒序与保底距离按真实时间计算。"""
+
+        return value.replace("T", " ")

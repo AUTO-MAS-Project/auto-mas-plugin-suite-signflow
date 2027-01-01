@@ -583,7 +583,7 @@ def _failure_results(
     reason: str,
     platforms: tuple[str, ...],
 ) -> list[dict[str, object]]:
-    games = platforms or (provider.error_game(raw_token),)
+    games = platforms
     return [
         {
             "account": f"{account_name}/{game}",
@@ -596,6 +596,30 @@ def _failure_results(
         }
         for game in games
     ]
+
+
+def _failure_platforms(
+    provider: SignProvider,
+    raw_token: str,
+    enabled_games: frozenset[str] | None,
+    resolved: tuple[str, ...] | None,
+) -> tuple[str, ...]:
+    """按当轮开关解析异常落到哪些渠道；空集合有效，解析失败才回退。"""
+
+    if provider.token_field == "TaygedoToken":
+        try:
+            return _taygedo_enabled_platforms(raw_token, enabled_games)
+        except Exception:
+            pass
+    if resolved is not None:
+        return resolved
+    fallback = _fallback_platform(provider)
+    if fallback:
+        return fallback
+    try:
+        return (provider.error_game(raw_token),)
+    except Exception:
+        return ()
 
 
 async def run_provider(
@@ -643,6 +667,12 @@ async def run_provider(
         logger.opt(exception=error).error(
             f"[{account_name}] {provider.log_name}社区签到失败：{reason}"
         )
+        failure_platforms = _failure_platforms(
+            provider,
+            token,
+            enabled_games,
+            resolved,
+        )
         return ProviderRun(
             results=_failure_results(
                 provider,
@@ -650,9 +680,9 @@ async def run_provider(
                 account_uid,
                 token,
                 reason,
-                resolved or _fallback_platform(provider),
+                failure_platforms,
             ),
-            platforms=resolved or _fallback_platform(provider),
+            platforms=failure_platforms,
         )
 
     # 执行器能判断本轮实际跑哪些渠道时以它为准（例如塔吉多按游戏开关拆社区与云异环）；

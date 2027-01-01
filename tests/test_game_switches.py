@@ -39,6 +39,7 @@ from signflow.protocols.taygedo import _taygedo_community_ids_for_roles
 from signflow.providers import (
     MIYOUSHE_PROVIDER,
     SKLAND_PROVIDER,
+    TAYGEDO_PROVIDER,
     _skland_app_code,
     _taygedo_enabled_platforms,
     run_provider,
@@ -410,6 +411,57 @@ def test_taygedo_community_filter_uses_role_game_ids() -> None:
     assert _taygedo_community_ids_for_roles(
         roles, enabled_games=frozenset({"1289"})
     ) == ("2",)
+
+
+def test_taygedo_runner_exception_only_reports_enabled_platforms(
+    monkeypatch: Any,
+) -> None:
+    """执行器异常按当轮开关解析渠道，不得为已关闭云异环生成假失败。"""
+
+    token = json.dumps(
+        {
+            "accessToken": "access-token",
+            "refreshToken": "refresh-token",
+            "uid": "uid-1",
+            "cloudToken": "cloud-token",
+            "cloudUserId": "cloud-uid",
+        }
+    )
+
+    async def explode(*_args: Any, **_kwargs: Any) -> object:
+        raise RuntimeError("executor crashed")
+
+    monkeypatch.setattr(taygedo, "sign_taygedo", explode)
+
+    community_only = asyncio.run(
+        run_provider(
+            TAYGEDO_PROVIDER,
+            token,
+            account_name="主号",
+            account_uid="uid-1",
+            enabled_games=frozenset({"1256"}),
+        )
+    )
+
+    assert community_only.platforms == ("塔吉多",)
+    assert [(row["platform"], row["status"]) for row in community_only.results] == [
+        ("塔吉多", "失败")
+    ]
+
+    cloud_only = asyncio.run(
+        run_provider(
+            TAYGEDO_PROVIDER,
+            token,
+            account_name="主号",
+            account_uid="uid-1",
+            enabled_games=frozenset({"cloud"}),
+        )
+    )
+
+    assert cloud_only.platforms == ("云异环",)
+    assert [(row["platform"], row["status"]) for row in cloud_only.results] == [
+        ("云异环", "失败")
+    ]
 
 
 class _FakeTaygedoResponse:
