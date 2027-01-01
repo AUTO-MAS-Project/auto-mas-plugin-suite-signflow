@@ -1100,6 +1100,11 @@ async def miyoushe_sign_in(
                 proxy=proxy,
                 device_id=device_id,
             )
+            # 先用换票结果更新本轮会话，复查与奖励查询必须使用新 cookie；
+            # 否则用已失效的旧票复查会误保留本应撤销的成功终态。
+            if refreshed_cookie and refreshed_cookie != effective_cookie:
+                effective_cookie = refreshed_cookie
+                updated_cookie = refreshed_cookie
             if sign_result.get("status") in ("成功", "已签到"):
                 try:
                     sign_info = await _fetch_miyoushe_sign_info(
@@ -1152,11 +1157,6 @@ async def miyoushe_sign_in(
                 except Exception as e:
                     logger.debug(f"解析{game_cfg['name']}签到奖励失败: {e}")
             results.append(sign_result)
-            # cookie_token 过期被刷新后，同一轮后续游戏复用新 cookie，
-            # 避免每个游戏重复走派生接口增加风控概率。
-            if refreshed_cookie and refreshed_cookie != effective_cookie:
-                effective_cookie = refreshed_cookie
-                updated_cookie = refreshed_cookie
         except _RiskControlError:
             results.append(
                 {
@@ -1419,6 +1419,9 @@ async def _do_sign(
         separators=(",", ":"),
     )
     sign_url = game_cfg["sign_url"]
+    # 被 -100 拒绝过的 cookie_token 候选本轮不再使用，避免多个候选之间
+    # 来回替换、重复提交已经确认失效的凭据。
+    rejected_cookie_tokens: set[str] = set()
 
     for attempt in range(CAPTCHA_MAX_RETRIES + 1):
         headers = BASE_HEADERS.copy()
@@ -1437,7 +1440,7 @@ async def _do_sign(
             )
         # 先看 HTTP 状态：非 2xx 的合法 JSON 错误体不能按缺失 retcode 猜成成功。
         response_status = _response_status(response)
-        if not _response_ok(response):
+        if not _response_ok(response) and response_status != 401:
             if response_status == 429:
                 return _SignOutcome(
                     {
@@ -1465,28 +1468,35 @@ async def _do_sign(
                 cookie,
             )
 
-        rsp = _safe_json_parse(response)
-        retcode = _normalize_miyoushe_retcode(rsp.get("retcode"))
-        raw_data = rsp.get("data")
-        data = raw_data if isinstance(raw_data, dict) else {}
+        if response_status == 401:
+            # 401 可能来自网关拒绝，也可能是带 -100 业务体的会话过期；
+            # 一律走受限认证恢复（不产生成功结果），有可用新凭据才重试。
+            rsp: dict[str, object] = {}
+            retcode: int | None = -100
+            data: dict[str, object] = {}
+        else:
+            rsp = _safe_json_parse(response)
+            retcode = _normalize_miyoushe_retcode(rsp.get("retcode"))
+            raw_data = rsp.get("data")
+            data = raw_data if isinstance(raw_data, dict) else {}
 
-        if retcode is None:
-            logger.warning(f"{account} {game_cfg['name']} 签到响应缺少有效业务码")
-            return _SignOutcome(
-                {
-                    "account": account,
-                    "game": game_cfg["name"],
-                    "platform": "米游社",
-                    "status": "失败",
-                    "reward": "",
-                    "reason": "签到接口响应缺少有效状态码",
-                },
-                cookie,
-            )
+            if retcode is None:
+                logger.warning(f"{account} {game_cfg['name']} 签到响应缺少有效业务码")
+                return _SignOutcome(
+                    {
+                        "account": account,
+                        "game": game_cfg["name"],
+                        "platform": "米游社",
+                        "status": "失败",
+                        "reward": "",
+                        "reason": "签到接口响应缺少有效状态码",
+                    },
+                    cookie,
+                )
 
         # ---- 需要验证码（极验风控） ----
         # 必须早于成功结算：retcode=0 同时携带 gt/challenge 仍是待验证。
-        if data.get("gt") and data.get("challenge"):
+        if retcode != -100 and data.get("gt") and data.get("challenge"):
             if attempt < CAPTCHA_MAX_RETRIES:
                 delay = random.uniform(*CAPTCHA_RETRY_DELAY)
                 logger.warning(
@@ -1547,6 +1557,9 @@ async def _do_sign(
             parsed = _parse_cookie(cookie)
             has_stoken = "stoken" in parsed
             has_v2 = "cookie_token_v2" in parsed
+            current_cookie_token = str(parsed.get("cookie_token") or "").strip()
+            if current_cookie_token:
+                rejected_cookie_tokens.add(current_cookie_token)
 
             refreshed = False
 
@@ -1564,12 +1577,9 @@ async def _do_sign(
                         stuid,
                         proxy=proxy,
                     )
-                    if (
-                        str(new_token or "").strip()
-                        and str(new_token).strip()
-                        != str(parsed.get("cookie_token") or "").strip()
-                    ):
-                        parsed["cookie_token"] = str(new_token).strip()
+                    new_token_text = str(new_token or "").strip()
+                    if new_token_text and new_token_text not in rejected_cookie_tokens:
+                        parsed["cookie_token"] = new_token_text
                         if new_uid:
                             _ensure_uid_aliases(parsed, new_uid)
                         cookie = _build_cookie_str(parsed)
@@ -1580,10 +1590,7 @@ async def _do_sign(
             # 方式 2: 用 cookie_token_v2 替换 cookie_token
             if not refreshed and has_v2 and attempt < CAPTCHA_MAX_RETRIES:
                 v2_candidate = str(parsed.get("cookie_token_v2") or "").strip()
-                if (
-                    v2_candidate
-                    and v2_candidate != str(parsed.get("cookie_token") or "").strip()
-                ):
+                if v2_candidate and v2_candidate not in rejected_cookie_tokens:
                     logger.info(
                         f"{account} {game_cfg['name']} 尝试用 cookie_token_v2 替代"
                     )
@@ -1594,11 +1601,7 @@ async def _do_sign(
             # 方式 3: 用 ltoken 替换 cookie_token
             if not refreshed and "ltoken" in parsed and attempt < CAPTCHA_MAX_RETRIES:
                 ltoken_candidate = str(parsed.get("ltoken") or "").strip()
-                if (
-                    ltoken_candidate
-                    and ltoken_candidate
-                    != str(parsed.get("cookie_token") or "").strip()
-                ):
+                if ltoken_candidate and ltoken_candidate not in rejected_cookie_tokens:
                     logger.info(f"{account} {game_cfg['name']} 尝试用 ltoken 替代")
                     parsed["cookie_token"] = ltoken_candidate
                     cookie = _build_cookie_str(parsed)

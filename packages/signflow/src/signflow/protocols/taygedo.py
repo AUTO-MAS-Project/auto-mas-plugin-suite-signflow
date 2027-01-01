@@ -797,6 +797,9 @@ async def _run_taygedo(
     ) -> tuple[list[tuple[str, str, str, str]], list[dict[str, str]]]:
         """执行社区和游戏日常动作；鉴权恢复时只重跑认证失败项。"""
 
+        is_retry = previous_community is not None or previous_games is not None
+        previous_community = previous_community or []
+        previous_games = previous_games or []
         action_roles = cached_roles
         action_lookup_complete = (
             bool(cached_lookup_complete) if cached_roles is not None else None
@@ -816,6 +819,10 @@ async def _run_taygedo(
                     game_ids=_enabled_game_ids(active_game_ids),
                 )
             except Exception as exc:
+                if is_retry:
+                    # 二次角色发现失败时没有任何新的可替换结果，保留首轮
+                    # 已结算成功与未恢复失败，不整体覆盖。
+                    return list(previous_community), list(previous_games)
                 role_failure_reason = _log_taygedo_exception(
                     "塔吉多角色发现失败",
                     exc,
@@ -855,9 +862,6 @@ async def _run_taygedo(
                 reason
             )
 
-        is_retry = previous_community is not None or previous_games is not None
-        previous_community = previous_community or []
-        previous_games = previous_games or []
         if is_retry:
             pending_community_names = {
                 name
@@ -880,8 +884,8 @@ async def _run_taygedo(
             retry_all_roles = any(
                 item.get("game") == "应用内游戏" for item in pending_games
             )
-            pending_accounts = {
-                str(item.get("account") or "")
+            pending_game_keys = {
+                (str(item.get("game") or ""), str(item.get("account") or ""))
                 for item in pending_games
                 if item.get("game") != "应用内游戏"
             }
@@ -891,7 +895,14 @@ async def _run_taygedo(
                 else [
                     role
                     for role in action_roles
-                    if _taygedo_role_account(role) in pending_accounts
+                    if (
+                        _taygedo_game_name(
+                            str(role.get("gameId") or ""),
+                            role.get("gameName"),
+                        ),
+                        _taygedo_role_account(role),
+                    )
+                    in pending_game_keys
                 ]
             )
         else:
@@ -972,19 +983,13 @@ async def _run_taygedo(
         community_results = community_handle.result() if community_handle else []
         game_results = game_handle.result() if game_handle else []
         if is_retry:
-            settled_community = [
-                item for item in previous_community if not is_pending(item[1], item[2])
-            ]
-            settled_games = [
-                item
-                for item in previous_games
-                if not is_pending(
-                    str(item.get("status") or ""),
-                    str(item.get("reason") or ""),
-                )
-            ]
-            community_results = settled_community + community_results
-            game_results = settled_games + game_results
+            community_results, game_results = _merge_taygedo_retry_results(
+                previous_community,
+                previous_games,
+                community_results,
+                game_results,
+                retry_all_roles=retry_all_roles,
+            )
         return community_results, game_results
 
     async def run_main_flow() -> None:
@@ -1259,6 +1264,49 @@ def _taygedo_role_account(role: Mapping[str, object]) -> str:
     role_id = str(role.get("roleId") or "")
     role_name = str(role.get("roleName") or role_id)
     return f"{role_name}/{role_name}({role_id})"
+
+
+def _merge_taygedo_retry_results(
+    previous_community: list[tuple[str, str, str, str]],
+    previous_games: list[dict[str, str]],
+    new_community: list[tuple[str, str, str, str]],
+    new_games: list[dict[str, str]],
+    *,
+    retry_all_roles: bool,
+) -> tuple[list[tuple[str, str, str, str]], list[dict[str, str]]]:
+    """以首轮为底仅替换拿到新结果的待重试项；未恢复失败必须保留。"""
+
+    def is_pending(status: str, reason: str) -> bool:
+        return status not in ("成功", "已签到") and _taygedo_reason_is_auth_failure(
+            reason
+        )
+
+    new_community_names = {item[0] for item in new_community}
+    merged_community = [
+        item
+        for item in previous_community
+        if not (is_pending(item[1], item[2]) and item[0] in new_community_names)
+    ]
+    new_game_keys = {
+        (str(item.get("game") or ""), str(item.get("account") or ""))
+        for item in new_games
+    }
+    merged_games: list[dict[str, str]] = []
+    for item in previous_games:
+        pending = is_pending(
+            str(item.get("status") or ""),
+            str(item.get("reason") or ""),
+        )
+        if pending:
+            if retry_all_roles and new_games:
+                continue
+            if (
+                str(item.get("game") or ""),
+                str(item.get("account") or ""),
+            ) in new_game_keys:
+                continue
+        merged_games.append(item)
+    return merged_community + new_community, merged_games + new_games
 
 
 async def _sign_taygedo_games(
@@ -2184,24 +2232,32 @@ def _api_error(
 
 
 def _is_already_signed(message: str) -> bool:
-    """只认无歧义的已签到肯定文案；错误提示里解释性出现“签到过”不算。"""
+    """只认完整、无歧义的已签到肯定模板；不做无边界子串匹配。
 
-    text = str(message or "").strip()
-    if not text:
-        return False
-    return any(
-        marker in text
-        for marker in (
-            "已签到",
-            "已经签到",
-            "今日已签到",
-            "今天已签到",
-            "请勿重复签到",
-            "请勿重复签到",
-            "无需重复签到",
-            "已经完成签到",
-        )
-    )
+    业务码 0/5052 已由调用方按协议单独处理；这里只给文案兜底，宁可把
+    不确定文案当可重试失败，也不能把“无法确认是否已经完成签到”判成完成。
+    """
+
+    text = str(message or "").strip().rstrip("。.!！;；")
+    return text in {
+        "已签到",
+        "已经签到",
+        "已经签到过了",
+        "您已经签到过了",
+        "您今天已经签到过了",
+        "您今日已经签到过了",
+        "今日已签到",
+        "今天已签到",
+        "今日已经签到",
+        "今天已经签到",
+        "请勿重复签到",
+        "无需重复签到",
+        "今日已签到，请勿重复签到",
+        "今天已签到，请勿重复签到",
+        "已完成签到",
+        "今日已完成签到",
+        "今天已完成签到",
+    }
 
 
 def _format_duration(duration: Mapping[str, int | None]) -> str:

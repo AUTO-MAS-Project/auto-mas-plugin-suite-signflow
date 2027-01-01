@@ -538,3 +538,44 @@ test("关闭兜底保存失败后重试按最终关闭状态校验并清除失�
   assert.deepEqual([...harness.hook.state.signFailedFields.value], []);
   assert.equal(harness.hook.state.signSettingsFallbackError.value, "");
 });
+
+test("重试时最终仍启用兜底不拿旧 pending 值掩盖非法草稿", async () => {
+  const harness = createHarness();
+  const hostSign = harness.panel.values.value.sign;
+  hostSign.time = "08:00";
+  hostSign.fallback_enabled = true;
+  hostSign.fallback_time = "09:00";
+  harness.hook.state.signTimeDraft.value = "08:00";
+  harness.hook.state.signFallbackDraft.value = "09:00";
+  harness.setSaveResult({ ok: false, code: "save_failed", message: "保存失败" });
+
+  harness.hook.setSignTime("fallbackTime", "10:00");
+  await Promise.resolve();
+  await Promise.resolve();
+  assert.equal(harness.hook.state.signSettingsSaveError.value, "保存失败");
+
+  // 用户清空兜底草稿后重试：不能静默提交旧 pending 的 10:00。
+  harness.hook.state.signFallbackDraft.value = "";
+  harness.setSaveResult({ ok: true });
+  const before = harness.saveCalls.length;
+  harness.hook.retrySignSave();
+  await Promise.resolve();
+  await Promise.resolve();
+  assert.equal(harness.saveCalls.length, before);
+  assert.equal(
+    harness.hook.state.signSettingsFallbackError.value,
+    "兜底时间需为 HH:MM",
+  );
+
+  // 修正为最新草稿后只提交最新值。
+  harness.hook.state.signFallbackDraft.value = "10:30";
+  harness.hook.retrySignSave();
+  await Promise.resolve();
+  await Promise.resolve();
+  await Promise.resolve();
+  const last = harness.saveCalls[harness.saveCalls.length - 1];
+  assert.deepEqual(last.changes, [
+    { group: "sign", field: "fallback_time", value: "10:30" },
+  ]);
+  assert.equal(harness.hook.state.signSettingsSaveError.value, "");
+});

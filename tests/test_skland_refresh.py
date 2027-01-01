@@ -331,5 +331,301 @@ def test_refresh_failure_keeps_partial_success_and_readable_relogin_reason(
 
     assert result["arknights"]["成功"] == ["A/A(123)"]
     assert result["arknights"]["奖励"] == {"A/A(123)": "合成玉×100"}
-    failure_text = " ".join(result["arknights"]["失败"])
+    assert result["arknights"]["失败"] == ["B/B(456)"]
+    failure_text = result["arknights"]["失败原因"]["B/B(456)"]
     assert "重新登录" in failure_text
+
+
+def test_endfield_binding_reorder_does_not_repost_completed_role(
+    monkeypatch: Any,
+) -> None:
+    """续期后绑定列表重排，已完成角色仍按稳定身份跳过，不重复 POST。"""
+
+    binding_round = 0
+    counts = {"A": 0, "B": 0, "refresh": 0}
+
+    def binding(a_first: bool) -> dict[str, object]:
+        roles = [
+            {"roleId": "role-a", "serverId": "s1", "nickname": "A"},
+            {"roleId": "role-b", "serverId": "s1", "nickname": "B"},
+        ]
+        if not a_first:
+            roles.reverse()
+        return {
+            "code": 0,
+            "data": {
+                "list": [
+                    {
+                        "appCode": "endfield",
+                        "bindingList": [
+                            {
+                                "uid": "e1",
+                                "gameName": "终末地",
+                                "channelName": "官服",
+                                "roles": roles,
+                            }
+                        ],
+                    }
+                ]
+            },
+        }
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal binding_round
+        if request.url.path == "/api/v1/auth/refresh":
+            counts["refresh"] += 1
+            return httpx.Response(200, json={"code": 0, "data": {"token": "new"}})
+        if request.url.path == "/api/v1/game/player/binding":
+            binding_round += 1
+            return httpx.Response(200, json=binding(binding_round == 1))
+        if request.url.path == "/web/v1/game/endfield/attendance":
+            role_id = request.headers["sk-game-role"].split("_")[1]
+            name = "A" if role_id == "role-a" else "B"
+            counts[name] += 1
+            if name == "B" and counts[name] == 1:
+                return httpx.Response(401, json={"code": 401, "message": "未登录"})
+            return httpx.Response(
+                200,
+                json={
+                    "code": 0,
+                    "data": {
+                        "awardIds": [{"id": "x"}],
+                        "resourceInfoMap": {"x": {"name": name, "count": 1}},
+                    },
+                },
+            )
+        raise AssertionError(f"unexpected {request.method} {request.url}")
+
+    _install(monkeypatch, handler)
+    result = asyncio.run(
+        skland.skland_sign_in(_credential(oauth="oauth-1"), app_code="endfield")
+    )
+
+    assert counts == {"A": 1, "B": 2, "refresh": 1}
+    game = result["endfield"]
+    assert game["成功"] == ["A/A(role-a)", "B/B(role-b)"]
+    assert game["重复"] == []
+    assert game["总计"] == 2
+
+
+def test_endfield_role_disappearing_after_refresh_is_not_silently_dropped(
+    monkeypatch: Any,
+) -> None:
+    """未完成角色在续期后的绑定列表消失，也必须留下失败而不是假成功。"""
+
+    binding_round = 0
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal binding_round
+        if request.url.path == "/api/v1/auth/refresh":
+            return httpx.Response(200, json={"code": 0, "data": {"token": "new"}})
+        if request.url.path == "/api/v1/game/player/binding":
+            binding_round += 1
+            roles = [
+                {"roleId": "role-a", "serverId": "s1", "nickname": "A"},
+            ]
+            if binding_round == 1:
+                roles.append({"roleId": "role-b", "serverId": "s1", "nickname": "B"})
+            return httpx.Response(
+                200,
+                json={
+                    "code": 0,
+                    "data": {
+                        "list": [
+                            {
+                                "appCode": "endfield",
+                                "bindingList": [
+                                    {
+                                        "uid": "e1",
+                                        "gameName": "终末地",
+                                        "channelName": "官服",
+                                        "roles": roles,
+                                    }
+                                ],
+                            }
+                        ]
+                    },
+                },
+            )
+        if request.url.path == "/web/v1/game/endfield/attendance":
+            role_id = request.headers["sk-game-role"].split("_")[1]
+            if role_id == "role-b":
+                return httpx.Response(401, json={"code": 401, "message": "未登录"})
+            return httpx.Response(
+                200,
+                json={
+                    "code": 0,
+                    "data": {
+                        "awardIds": [{"id": "x"}],
+                        "resourceInfoMap": {"x": {"name": "A奖励", "count": 1}},
+                    },
+                },
+            )
+        raise AssertionError(f"unexpected {request.method} {request.url}")
+
+    _install(monkeypatch, handler)
+    result = asyncio.run(
+        skland.skland_sign_in(_credential(oauth="oauth-1"), app_code="endfield")
+    )
+
+    game = result["endfield"]
+    assert game["总计"] == 2
+    assert game["成功"] == ["A/A(role-a)"]
+    assert game["失败"] == ["B/B(role-b)"]
+    assert "绑定" in game["失败原因"]["B/B(role-b)"]
+
+
+def test_concurrent_attendance_auth_error_keeps_confirmed_duplicate_checkpoint(
+    monkeypatch: Any,
+) -> None:
+    """A 已确认签到、B 状态查询 401：续期后 A 不再查询也不 POST。"""
+
+    binding = {
+        "code": 0,
+        "data": {
+            "list": [
+                {
+                    "appCode": "arknights",
+                    "bindingList": [
+                        {
+                            "uid": "123",
+                            "nickName": "A",
+                            "gameId": "1001",
+                            "channelName": "官服",
+                        },
+                        {
+                            "uid": "456",
+                            "nickName": "B",
+                            "gameId": "1002",
+                            "channelName": "官服",
+                        },
+                    ],
+                }
+            ]
+        },
+    }
+    counts = {"a_get": 0, "b_get": 0, "a_post": 0, "b_post": 0}
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        path = request.url.path
+        if path == "/api/v1/auth/refresh":
+            return httpx.Response(200, json={"code": 0, "data": {"token": "new"}})
+        if path == "/api/v1/game/player/binding":
+            return httpx.Response(200, json=binding)
+        if path == "/api/v1/game/attendance" and request.method == "GET":
+            uid = request.url.params["uid"]
+            if uid == "123":
+                counts["a_get"] += 1
+                return httpx.Response(
+                    200,
+                    json={
+                        "code": 0,
+                        "data": {"records": [{"ts": 1_700_000_000}]},
+                    },
+                )
+            counts["b_get"] += 1
+            if counts["b_get"] == 1:
+                return httpx.Response(401, json={"code": 401, "message": "未登录"})
+            return httpx.Response(200, json={"code": 0, "data": {"records": []}})
+        if path == "/api/v1/game/attendance":
+            body = json.loads(request.content)
+            if body["uid"] == "123":
+                counts["a_post"] += 1
+            else:
+                counts["b_post"] += 1
+            return httpx.Response(
+                200,
+                json={
+                    "code": 0,
+                    "data": {"awards": [{"resource": {"name": "奖励"}, "count": 1}]},
+                },
+            )
+        raise AssertionError(f"unexpected {request.method} {request.url}")
+
+    _install(monkeypatch, handler)
+    monkeypatch.setattr(skland, "_skland_time", lambda: 1_700_000_100)
+    result = asyncio.run(
+        skland.skland_sign_in(_credential(oauth="oauth-1"), app_code="arknights")
+    )
+
+    # A 的状态查询只做一次；续期后不再查也不提交。
+    assert counts["a_get"] == 1
+    assert counts["a_post"] == 0
+    assert counts["b_post"] == 1
+    game = result["arknights"]
+    assert game["重复"] == ["A/A(123)"]
+    assert game["成功"] == ["B/B(456)"]
+
+
+def test_renewal_failure_attributes_remaining_roles_individually(
+    monkeypatch: Any,
+) -> None:
+    """A 成功后续期失败，B/C 均应有独立失败终态与重登原因。"""
+
+    binding = {
+        "code": 0,
+        "data": {
+            "list": [
+                {
+                    "appCode": "arknights",
+                    "bindingList": [
+                        {
+                            "uid": "1",
+                            "nickName": "A",
+                            "gameId": "1001",
+                            "channelName": "官服",
+                        },
+                        {
+                            "uid": "2",
+                            "nickName": "B",
+                            "gameId": "1002",
+                            "channelName": "官服",
+                        },
+                        {
+                            "uid": "3",
+                            "nickName": "C",
+                            "gameId": "1003",
+                            "channelName": "官服",
+                        },
+                    ],
+                }
+            ]
+        },
+    }
+    posts = {"a": 0, "b": 0, "c": 0}
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        path = request.url.path
+        if path == "/api/v1/auth/refresh":
+            return httpx.Response(404, text="not found")
+        if path == "/api/v1/game/player/binding":
+            return httpx.Response(200, json=binding)
+        if path == "/api/v1/game/attendance" and request.method == "GET":
+            return httpx.Response(200, json={"code": 0, "data": {"records": []}})
+        if path == "/api/v1/game/attendance":
+            uid = json.loads(request.content)["uid"]
+            key = {"1": "a", "2": "b", "3": "c"}[uid]
+            posts[key] += 1
+            if uid == "2":
+                return httpx.Response(401, json={"code": 401, "message": "未登录"})
+            return httpx.Response(
+                200,
+                json={
+                    "code": 0,
+                    "data": {"awards": [{"resource": {"name": "奖励"}, "count": 1}]},
+                },
+            )
+        raise AssertionError(f"unexpected {request.method} {request.url}")
+
+    _install(monkeypatch, handler)
+    result = asyncio.run(
+        skland.skland_sign_in(_credential(token="old"), app_code="arknights")
+    )
+
+    game = result["arknights"]
+    assert posts == {"a": 1, "b": 1, "c": 0}
+    assert game["成功"] == ["A/A(1)"]
+    assert game["失败"] == ["B/B(2)", "C/C(3)"]
+    assert game["总计"] == 3
+    for label in ("B/B(2)", "C/C(3)"):
+        assert "重新登录" in game["失败原因"][label]

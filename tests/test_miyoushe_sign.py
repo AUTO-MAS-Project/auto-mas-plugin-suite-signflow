@@ -295,3 +295,206 @@ def test_same_expired_v2_cookie_token_is_posted_only_once(monkeypatch: Any) -> N
 
     assert calls == 1
     assert result["status"] == "失败"
+
+
+def test_sign_refresh_rechecks_with_new_cookie_before_deciding_success(
+    monkeypatch: Any,
+) -> None:
+    """签到中换票后，复查和奖励查询必须使用新 cookie，而不是旧票。"""
+
+    signed = False
+    post_count = 0
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal signed, post_count
+        path = request.url.path
+        cookie_header = request.headers.get("cookie", "")
+        if path == "/binding/api/getUserGameRolesByCookie":
+            return httpx.Response(
+                200,
+                json={
+                    "retcode": 0,
+                    "data": {
+                        "list": [
+                            {
+                                "game_biz": "hk4e_cn",
+                                "region": "cn_gf01",
+                                "game_uid": "100000001",
+                                "nickname": "旅行者",
+                            }
+                        ]
+                    },
+                },
+            )
+        if path == "/event/luna/sign" and request.method == "POST":
+            post_count += 1
+            if "cookie_token=old-token" in cookie_header:
+                return httpx.Response(
+                    200, json={"retcode": -100, "message": "登录失效"}
+                )
+            assert "cookie_token=new-token" in cookie_header
+            signed = True
+            return httpx.Response(
+                200,
+                json={
+                    "retcode": 0,
+                    "data": {"award": {"name": "原石", "cnt": 60}},
+                },
+            )
+        if path == "/event/luna/info":
+            # 使用旧票复查只能看到未签到，使用新票复查才确认成功。
+            visible_signed = signed and "cookie_token=new-token" in cookie_header
+            return httpx.Response(
+                200,
+                json={
+                    "retcode": 0,
+                    "data": {
+                        "is_sign": visible_signed,
+                        "total_sign_day": 1 if visible_signed else 0,
+                    },
+                },
+            )
+        if path == "/event/luna/home":
+            assert "cookie_token=new-token" in cookie_header
+            return httpx.Response(
+                200,
+                json={
+                    "retcode": 0,
+                    "data": {"awards": [{"name": "原石", "cnt": 60}]},
+                },
+            )
+        raise AssertionError(f"unexpected {request.method} {request.url}")
+
+    _install(monkeypatch, handler)
+    derive = AsyncMock(return_value=("new-token", "100000001"))
+    monkeypatch.setattr(miyoushe, "derive_miyoushe_cookie_token", derive)
+    monkeypatch.setattr(miyoushe.asyncio, "sleep", AsyncMock())
+    updates: list[str] = []
+
+    async def on_update(raw: str) -> None:
+        updates.append(raw)
+
+    results = asyncio.run(
+        miyoushe.miyoushe_sign_in(
+            "stuid=100000001; cookie_token=old-token; stoken=v2-session; mid=mid-1",
+            on_credential_update=on_update,
+            coin_enabled=False,
+            enabled_games=frozenset({"hk4e_cn"}),
+        )
+    )
+
+    assert post_count == 2
+    assert [item["status"] for item in results] == ["成功"]
+    assert results[0]["reward"] == "原石x60"
+    assert "cookie_token=new-token" in updates[-1]
+
+
+def test_rejected_cookie_candidates_cycle_is_bounded(monkeypatch: Any) -> None:
+    """A、B 两枚候选各被拒一次后停止，不能 A→B→A 反复重放。"""
+
+    calls = 0
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal calls
+        calls += 1
+        return httpx.Response(200, json={"retcode": -100, "message": "登录失效"})
+
+    _install(monkeypatch, handler)
+    monkeypatch.setattr(miyoushe.asyncio, "sleep", AsyncMock())
+
+    result, _ = asyncio.run(
+        miyoushe._do_sign(
+            "stuid=100000001; cookie_token=A; cookie_token_v2=A; ltoken=B",
+            GAME,
+            "cn_gf01",
+            "100000001",
+            "旅行者/原神",
+            proxy=None,
+            device_id="device",
+        )
+    )
+
+    assert calls == 2
+    assert result["status"] == "失败"
+
+
+def test_auth_rejection_takes_precedence_over_captcha_retry(
+    monkeypatch: Any,
+) -> None:
+    """-100 同时带 gt/challenge 时先按认证失效处理，不重放验证码请求。"""
+
+    calls = 0
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal calls
+        calls += 1
+        return httpx.Response(
+            200,
+            json={
+                "retcode": -100,
+                "data": {"gt": "g", "challenge": "c"},
+                "message": "登录失效",
+            },
+        )
+
+    _install(monkeypatch, handler)
+    monkeypatch.setattr(miyoushe, "CAPTCHA_MAX_RETRIES", 2)
+    monkeypatch.setattr(miyoushe.asyncio, "sleep", AsyncMock())
+
+    result, _ = asyncio.run(
+        miyoushe._do_sign(
+            "stuid=100000001; cookie_token=only-candidate",
+            GAME,
+            "cn_gf01",
+            "100000001",
+            "旅行者/原神",
+            proxy=None,
+            device_id="device",
+        )
+    )
+
+    assert calls == 1
+    assert result["status"] == "失败"
+
+
+def test_http_401_with_retcode_minus_100_can_refresh_and_succeed(
+    monkeypatch: Any,
+) -> None:
+    """签到 POST 的 401/-100 仍进入受限换票路径，不丢原有续期能力。"""
+
+    calls = 0
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal calls
+        calls += 1
+        cookie_header = request.headers.get("cookie", "")
+        if "cookie_token=old-token" in cookie_header:
+            return httpx.Response(
+                401, json={"retcode": -100, "message": "Unauthorized"}
+            )
+        assert "cookie_token=new-token" in cookie_header
+        return httpx.Response(
+            200,
+            json={"retcode": 0, "data": {"award": {"name": "原石", "cnt": 60}}},
+        )
+
+    _install(monkeypatch, handler)
+    derive = AsyncMock(return_value=("new-token", "100000001"))
+    monkeypatch.setattr(miyoushe, "derive_miyoushe_cookie_token", derive)
+    monkeypatch.setattr(miyoushe.asyncio, "sleep", AsyncMock())
+
+    result, cookie = asyncio.run(
+        miyoushe._do_sign(
+            "stuid=100000001; cookie_token=old-token; stoken=v2-session; mid=mid-1",
+            GAME,
+            "cn_gf01",
+            "100000001",
+            "旅行者/原神",
+            proxy=None,
+            device_id="device",
+        )
+    )
+
+    assert calls == 2
+    assert result["status"] == "成功"
+    assert "cookie_token=new-token" in cookie

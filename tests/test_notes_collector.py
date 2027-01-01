@@ -16,6 +16,7 @@ import asyncio
 from types import SimpleNamespace
 from typing import Any
 
+import pytest
 from signflow_notes import collector
 from signflow_notes.collector import ActivityCollector
 
@@ -148,5 +149,52 @@ def test_generation_change_prunes_history_and_detach_clears_cache(
         assert all(key[1] != "old" for key in facade._cache)
         facade.detach()
         assert facade._cache == {}
+
+    asyncio.run(scenario())
+
+
+def test_detach_during_inflight_query_stops_refill_and_new_attach_works(
+    monkeypatch: Any,
+) -> None:
+    """停用后在途响应不能触发第二次采集或回填缓存；重新启用可正常查询。"""
+
+    community = _Community()
+    community._accounts = [SimpleNamespace(uid="old", enabled=True)]
+    monkeypatch.setattr(collector, "_community", lambda: community)
+    gate = asyncio.Event()
+    started = asyncio.Event()
+    calls = 0
+
+    async def fake_collect(
+        self: ActivityCollector,
+        account_ids: Any = None,
+        *,
+        proxy: Any = None,
+        max_concurrency: int = 4,
+    ) -> tuple[Any, ...]:
+        nonlocal calls
+        del self, proxy, max_concurrency
+        calls += 1
+        if calls == 1:
+            started.set()
+            await gate.wait()
+        return tuple(_snapshot(uid) for uid in (account_ids or ()))
+
+    monkeypatch.setattr(ActivityCollector, "collect", fake_collect)
+    facade = ActivityCollector()
+
+    async def scenario():
+        task = asyncio.create_task(facade.query())
+        await started.wait()
+        facade.detach()
+        gate.set()
+        with pytest.raises(ValueError, match="已终止"):
+            await task
+        assert calls == 1
+        assert facade._cache == {}
+        facade.attach()
+        result = await facade.query()
+        assert [item.account_uid for item in result] == ["old"]
+        assert any(key[0] == community.revision() for key in facade._cache)
 
     asyncio.run(scenario())

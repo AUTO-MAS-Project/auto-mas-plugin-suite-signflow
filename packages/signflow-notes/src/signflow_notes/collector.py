@@ -115,11 +115,21 @@ class ActivityCollector:
     失败快照，避免接口把异常直接抛给前端。
     """
 
-    __slots__ = ("_cache", "_invalidate", "_lock", "_revision", "_subscriptions")
+    __slots__ = (
+        "_cache",
+        "_invalidate",
+        "_lifecycle",
+        "_lock",
+        "_revision",
+        "_stopped",
+        "_subscriptions",
+    )
 
     def __init__(self) -> None:
         self._cache: dict[_ActivityCacheKey, _ActivityCacheEntry] = {}
         self._revision = 0
+        self._lifecycle = 0
+        self._stopped = False
         self._subscriptions: list[tuple[Any, dict[str, str]]] = []
         self._lock = asyncio.Lock()
 
@@ -142,18 +152,26 @@ class ActivityCollector:
         账号一改代数就变，旧缓存自然不会再命中。
         """
 
-        self.detach()
+        self._disconnect_subscriptions()
+        self._stopped = False
+        self._lifecycle += 1
+        self._invalidate(None, None)
 
     def detach(self) -> None:
         """解除全部配置信号订阅并清空缓存，保留当前代数供重挂接。"""
 
+        self._disconnect_subscriptions()
+        self._stopped = True
+        self._lifecycle += 1
+        self._invalidate(None, None)
+
+    def _disconnect_subscriptions(self) -> None:
         for node, options in self._subscriptions:
             try:
                 node.disconnect(self._invalidate, **options)
             except Exception as error:
                 logger.warning(f"便笺缓存解订失败: {error}")
         self._subscriptions.clear()
-        self._invalidate(None, None)
 
     # ──────────────── 查询 ────────────────
 
@@ -167,8 +185,13 @@ class ActivityCollector:
 
         # 调用方可能传一次性迭代器；跨重试复用前先固化，避免重选账号时被耗尽。
         requested_ids = None if account_ids is None else tuple(account_ids)
+        if self._stopped:
+            raise ValueError("日常便笺插件已停用，无法查询日常便笺")
         async with self._lock:
+            lifecycle = self._lifecycle
             while True:
+                if self._stopped or lifecycle != self._lifecycle:
+                    raise ValueError("日常便笺插件已停用，本次查询已终止")
                 try:
                     community = _community()
                 except Exception as error:
@@ -195,9 +218,19 @@ class ActivityCollector:
                 resolved_proxy = proxy if proxy is not None else community.proxy()
                 try:
                     collected = await self.collect(missing_ids, proxy=resolved_proxy)
-                except ValueError:
+                except ValueError as error:
+                    if self._query_aborted(lifecycle):
+                        raise ValueError(
+                            "日常便笺插件已停用，本次查询已终止"
+                        ) from error
+                    if self._revision_changed(community, generation, revision):
+                        continue
                     raise
                 except Exception as error:
+                    if self._query_aborted(lifecycle):
+                        raise ValueError(
+                            "日常便笺插件已停用，本次查询已终止"
+                        ) from error
                     if self._revision_changed(community, generation, revision):
                         continue
                     logger.warning(
@@ -218,10 +251,16 @@ class ActivityCollector:
                         )
                     if self._revision_changed(community, generation, revision):
                         continue
+                    if self._query_aborted(lifecycle):
+                        raise ValueError(
+                            "日常便笺插件已停用，本次查询已终止"
+                        ) from error
                     collected = self.failures(missing_ids)
                     if not collected:
                         raise
                 # 等待上游期间账号可能被删除、修改；旧响应不能进入新配置的缓存
+                if self._query_aborted(lifecycle):
+                    raise ValueError("日常便笺插件已停用，本次查询已终止")
                 if self._revision_changed(community, generation, revision):
                     continue
                 by_account: dict[str, list[CommunityActivitySnapshot]] = {
@@ -246,6 +285,11 @@ class ActivityCollector:
                     )
                     results[account_uid] = items
                 return tuple(item for uid in selected_ids for item in results[uid])
+
+    def _query_aborted(self, lifecycle: int) -> bool:
+        """停用或重新挂接会使旧生命周期里的在途查询终止，不能回填缓存。"""
+
+        return self._stopped or lifecycle != self._lifecycle
 
     def _revision_changed(
         self, community: Any, generation: int, local_revision: int

@@ -74,6 +74,19 @@ def test_explicit_idle_state_still_counts_completed() -> None:
     assert recruit["status"] == "招募已全部完成"
 
 
+def test_non_object_recruit_slot_is_kept_as_unknown_in_denominator() -> None:
+    snapshot = _parse(
+        {
+            "currentTs": 1000,
+            "recruit": [{"state": 1}, None],
+        }
+    )
+
+    recruit = _resource(snapshot, "公开招募")
+    assert (recruit["current"], recruit["target"]) == (1, 2)
+    assert recruit["status"] != "招募已全部完成"
+
+
 def test_manufacture_invalid_formula_not_counted_and_not_declared_full() -> None:
     snapshot = _parse(
         {
@@ -103,3 +116,38 @@ def test_manufacture_invalid_formula_not_counted_and_not_declared_full() -> None
     assert manufacture["status"] != "已满"
     missing = _resource(snapshot, "制造站数据")
     assert "1 个制造站缺少配方或进度信息" in missing["status"]
+
+
+def test_manufacture_zero_station_capacity_cannot_offset_other_station() -> None:
+    """单站容量//权重为零时整站排除，不能拿它的完成量抵消另一站缺口。"""
+
+    snapshot = _parse(
+        {
+            "currentTs": 1000,
+            "building": {
+                "manufactures": [
+                    {
+                        "formulaId": "f1",
+                        "complete": 0,
+                        "capacity": 10,
+                        "weight": 1,
+                    },
+                    {
+                        "formulaId": "f2",
+                        "complete": 10,
+                        "capacity": 1,
+                        "weight": 2,
+                    },
+                ]
+            },
+            "manufactureFormulaInfoMap": {
+                "f1": {"weight": 1},
+                "f2": {"weight": 2},
+            },
+        }
+    )
+
+    manufacture = _resource(snapshot, "制造进度")
+    assert (manufacture["current"], manufacture["target"]) == (0, 10)
+    assert manufacture["status"] != "已满"
+    assert "1 个制造站缺少配方或进度信息" in _resource(snapshot, "制造站数据")["status"]

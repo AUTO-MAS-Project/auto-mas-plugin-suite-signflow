@@ -1298,54 +1298,81 @@ async def _run_skland_sign_in(
             cred, sign_token, app_code_override="arknights"
         )
         result = state["result"]
-        processed: set[tuple[int, str, str]] = state["processed"]
+        processed: set[tuple[str, ...]] = state["processed"]
+        known_roles: dict[tuple[str, ...], str] = state["roles"]
         assert isinstance(result, dict)
         assert isinstance(processed, set)
+        assert isinstance(known_roles, dict)
         reward_map = result["奖励"]
         failure_reasons = result["失败原因"]
-        result["总计"] = len(characters)
-        pending = [
-            index
-            for index, character in enumerate(characters)
-            if (
-                index,
-                str(character.get("uid") or ""),
-                str(_get_arknights_game_id(character) or ""),
+        current_roles: list[tuple[dict[str, object], tuple[str, ...], str]] = []
+        for character in characters:
+            nick_name = character.get("nickName", "")
+            channel_name = character.get("channelName", "森空岛")
+            uid = character.get("uid", "")
+            game_id = _get_arknights_game_id(character)
+            character_name = (
+                f"{nick_name}/{nick_name}({uid})"
+                if uid
+                else f"{nick_name}/{channel_name}"
             )
-            not in processed
-        ]
+            uid_text = str(uid or "").strip()
+            game_id_text = str(game_id or "").strip()
+            role_key: tuple[str, ...] = (
+                ("uid", uid_text, game_id_text)
+                if uid_text
+                else (
+                    "fallback",
+                    str(nick_name or ""),
+                    str(channel_name or ""),
+                    game_id_text,
+                )
+            )
+            known_roles[role_key] = character_name
+            if role_key not in processed:
+                current_roles.append((character, role_key, character_name))
+        # 总计以曾经见到的角色清单为准；续期后绑定列表如果漏掉未完成角色，
+        # 该角色也要有失败终态，不能因下标变化或列表缩短而消失。
+        result["总计"] = len(known_roles)
 
         attendance_states = await asyncio.gather(
             *(
                 check_attendance_today(
                     cred,
                     sign_token,
-                    characters[index].get("uid", ""),
-                    _get_arknights_game_id(characters[index]),
+                    character.get("uid", ""),
+                    _get_arknights_game_id(character),
                 )
-                for index in pending
-            )
+                for character, _role_key, _character_name in current_roles
+            ),
+            return_exceptions=True,
         )
 
-        for position, index in enumerate(pending):
-            character = characters[index]
-            nick_name = character.get("nickName", "")
-            channel_name = character.get("channelName", "森空岛")
-            uid = character.get("uid", "")
-            # 统一 account 格式: 别名/昵称(uid)
-            character_name = (
-                f"{nick_name}/{nick_name}({uid})"
-                if uid
-                else f"{nick_name}/{channel_name}"
-            )
-            game_id = _get_arknights_game_id(character)
-            role_key = (index, str(uid or ""), str(game_id or ""))
-
-            if attendance_states[position]:
+        first_exception: BaseException | None = None
+        for (character, role_key, character_name), outcome in zip(
+            current_roles, attendance_states
+        ):
+            if isinstance(outcome, asyncio.CancelledError):
+                raise outcome
+            if isinstance(outcome, BaseException):
+                # 认证错误延后到所有状态查询收尾后再向上抛，确保已经确认
+                # 「今日已签到」的其他角色先写入检查点。
+                if first_exception is None or isinstance(
+                    outcome, SklandAuthenticationError
+                ):
+                    first_exception = outcome
+                continue
+            if outcome:
                 result["重复"].append(character_name)
                 logger.info(f"{character_name} 今天已经签到过了")
                 processed.add(role_key)
-                continue
+        if first_exception is not None:
+            raise first_exception
+
+        pending = [item for item in current_roles if item[1] not in processed]
+        for position, (character, role_key, character_name) in enumerate(pending):
+            uid = character.get("uid", "")
+            game_id = _get_arknights_game_id(character)
 
             body = {
                 "gameId": game_id,
@@ -1435,13 +1462,15 @@ async def _run_skland_sign_in(
             cred, sign_token, app_code_override="endfield"
         )
         result = state["result"]
-        processed: set[tuple[int, str, str]] = state["processed"]
+        processed: set[tuple[str, ...]] = state["processed"]
+        known_roles: dict[tuple[str, ...], str] = state["roles"]
         assert isinstance(result, dict)
         assert isinstance(processed, set)
+        assert isinstance(known_roles, dict)
         reward_map = result["奖励"]
         failure_reasons = result["失败原因"]
-        role_items = []
-        for character_index, character in enumerate(characters):
+        current_roles: list[tuple[dict[str, object], str, str, tuple[str, ...]]] = []
+        for character in characters:
             roles = character.get("roles") or []
             if not isinstance(roles, list):
                 roles = []
@@ -1457,29 +1486,28 @@ async def _run_skland_sign_in(
                     if role_id
                     else f"{nickname}/{channel_name}"
                 )
-                role_items.append(
+                role_id_text = str(role_id or "").strip()
+                role_key: tuple[str, ...] = (
                     (
-                        character_index,
-                        role,
-                        character_name,
-                        game_name,
-                        str(role_id or ""),
-                        str(role.get("serverId") or ""),
+                        "role",
+                        role_id_text,
+                        str(role.get("serverId") or "").strip(),
+                    )
+                    if role_id_text
+                    else (
+                        "fallback",
+                        nickname,
+                        str(channel_name or ""),
+                        str(game_name or ""),
                     )
                 )
-        result["总计"] = len(role_items)
-        pending = [
-            item for item in role_items if (item[0], item[4], item[5]) not in processed
-        ]
+                known_roles[role_key] = character_name
+                if role_key not in processed:
+                    current_roles.append((role, character_name, game_name, role_key))
+        result["总计"] = len(known_roles)
+        pending = [item for item in current_roles if item[3] not in processed]
 
-        for position, (
-            character_index,
-            role,
-            character_name,
-            game_name,
-            role_id_value,
-            server_id_value,
-        ) in enumerate(pending):
+        for position, (role, character_name, game_name, role_key) in enumerate(pending):
             try:
                 rsp = await do_sign_for_endfield(cred, sign_token, role)
                 if rsp.get("code") != 0:
@@ -1516,7 +1544,7 @@ async def _run_skland_sign_in(
                     "终末地签到失败", e
                 )
 
-            processed.add((character_index, role_id_value, server_id_value))
+            processed.add(role_key)
             if position < len(pending) - 1:
                 await asyncio.sleep(SKLAND_SIGN_INTERVAL)
 
@@ -1535,6 +1563,7 @@ async def _run_skland_sign_in(
                 "失败原因": {},
             },
             "processed": set(),
+            "roles": {},
             "finished": False,
         }
 
@@ -1552,11 +1581,44 @@ async def _run_skland_sign_in(
         if state["finished"]:
             return
         result = state["result"]
+        roles = state["roles"]
+        processed = state["processed"]
         assert isinstance(result, dict)
-        if reason and reason not in result["失败"]:
+        assert isinstance(roles, dict)
+        assert isinstance(processed, set)
+        if roles:
+            # 已取得角色清单时，给每个未完成角色留下独立失败终态；续期失败
+            # 不是某一个角色的失败，也不能让其它尚未执行的角色消失。
+            for role_key, label in roles.items():
+                if role_key in processed:
+                    continue
+                if label not in result["失败"]:
+                    result["失败"].append(label)
+                    result["失败原因"][label] = reason
+                processed.add(role_key)
+        elif reason and reason not in result["失败"]:
+            # 连绑定列表都尚未取得时只能保留游戏级原因。
             result["失败"].append(reason)
             result["失败原因"][reason] = reason
         state["finished"] = True
+
+    def finish_game(key: str) -> None:
+        """正常结束游戏；若绑定列表在重试间丢失了未完成角色则记失败。"""
+
+        state = game_states[key]
+        if state["finished"]:
+            return
+        roles = state["roles"]
+        processed = state["processed"]
+        assert isinstance(roles, dict)
+        assert isinstance(processed, set)
+        if any(role_key not in processed for role_key in roles):
+            finish_with_failure(
+                key,
+                "角色绑定在签到期间发生变化，未完成签到",
+            )
+        else:
+            state["finished"] = True
 
     async def run_pending_games(active_credential: dict[str, str]) -> None:
         """执行尚未结束的游戏；鉴权错误由外层统一续期且只重试未完成项。"""
@@ -1586,7 +1648,7 @@ async def _run_skland_sign_in(
                 )
                 finish_with_failure(key, _log_skland_exception(stage, exc))
             else:
-                state["finished"] = True
+                finish_game(key)
 
     async def renew_credential(current: dict[str, str]) -> dict[str, str]:
         """先走 cred-only 续期；任何普通失败都自动改用 OAuth 重签一次。"""

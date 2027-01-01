@@ -581,7 +581,7 @@ def _parse_skland_arknights(
     current_ts = _as_int(root.get("currentTs"))
     recruit_value = root.get("recruit")
     recruit_entries = (
-        [entry for entry in recruit_value if isinstance(entry, Mapping)]
+        [entry if isinstance(entry, Mapping) else {} for entry in recruit_value]
         if isinstance(recruit_value, list)
         else []
     )
@@ -726,14 +726,19 @@ def _parse_skland_arknights(
             weight = (
                 _as_int(formula.get("weight")) if isinstance(formula, Mapping) else None
             )
+            station_limit = (
+                capacity // weight
+                if capacity is not None and weight is not None and weight > 0
+                else None
+            )
             if (
                 complete is not None
-                and capacity is not None
-                and weight is not None
-                and weight > 0
+                and station_limit is not None
+                and station_limit > 0
+                and complete <= station_limit
             ):
                 manufacture_current += complete
-                manufacture_target += capacity // weight
+                manufacture_target += station_limit
             else:
                 manufacture_missing += 1
     if manufacture_target > 0 or manufacture_missing:
