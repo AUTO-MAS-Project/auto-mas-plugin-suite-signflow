@@ -240,7 +240,15 @@ def migrate_host_accounts(
 
     try:
         records, read_error = _read_accounts(config)
-        if not records:
+        # 只有确认宿主根本没有该账号集合时才允许回退旧快照；集合存在但
+        # 读取失败/分组缺失时必须保留失败状态，绝不能用陈旧文件盖章完成。
+        if read_error:
+            return MigrationResult(MIGRATION_READ_FAILED, 0, read_error)
+        tools_config = getattr(config, "ToolsConfig", None)
+        host_source_present = (
+            getattr(tools_config, "GameSign_Accounts", None) is not None
+        )
+        if not records and not host_source_present:
             legacy_records, legacy_error = _read_legacy_file(config)
             if legacy_records:
                 records, read_error = legacy_records, ""

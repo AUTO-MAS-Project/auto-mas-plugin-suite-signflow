@@ -31,6 +31,7 @@
 from __future__ import annotations
 
 import hashlib
+import importlib.util
 import json
 from typing import Any
 
@@ -164,12 +165,14 @@ class Geetest:
 
         captcha_type = str(self.geetest_info.get("captcha_type") or "")
         if captcha_type == "slide":
+            slide.ensure_slide_dependencies()
             return await slide.build_slide_track(
                 self.client, self.geetest_info, message, sign
             )
         if captcha_type == "icon":
             if not self.yunma_token:
                 raise CaptchaError("当前为图标验证码，请人工完成或在设置中配置云码")
+            slide.ensure_icon_dependencies()
             return await slide.build_icon_track(
                 self.client,
                 self.geetest_info,
@@ -220,6 +223,12 @@ class Geetest:
 
         stage = "极验加载"
         try:
+            # 加密依赖是任何题型都绕不开的；在发起挑战前先检查，缺失时
+            # 直接交给人工，不产生无谓的上游请求。
+            if importlib.util.find_spec("Crypto") is None:
+                raise CaptchaError(
+                    "本地缺少验证码加密依赖（pycryptodome），请使用人工验证"
+                )
             await self._send_load()
             stage = "验证码图片识别"
             message, sign = self._get_pow()
@@ -234,5 +243,9 @@ class Geetest:
         except ValueError as error:
             # 图片尺寸、来源校验等上游 ValueError 都属于「识别不出来」。
             raise CaptchaError(f"{stage}未完成：{error}") from error
+        except ImportError as error:
+            # 懒加载依赖可能在具体题型/入口才失败；统一收敛为可读的
+            # CaptchaError，让自动登录返回人工验证提示而不是裸 traceback。
+            raise CaptchaError(f"{stage}缺少本地依赖，请使用人工验证") from error
 
         return json.dumps(result["seccode"], ensure_ascii=False)

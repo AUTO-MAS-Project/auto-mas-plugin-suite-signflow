@@ -1,0 +1,105 @@
+#   SignFlow: AUTO-MAS 游戏社区核心插件
+#   Copyright © 2025-2026 AUTO-MAS Team
+
+#   This file is part of SignFlow.
+
+#   SignFlow is free software: you can redistribute it and/or modify
+#   it under the terms of the GNU Affero General Public License as
+#   published by the Free Software Foundation, either version 3 of the
+#   License, or (at your option) any later version.
+
+"""明日方舟便笺的招募完成态与制造站进度口径。"""
+
+from __future__ import annotations
+
+from signflow_notes.parser import parse_activity_snapshot
+
+
+def _parse(payload: dict[str, object]):
+    return parse_activity_snapshot(
+        payload,
+        account_uid="uid-1",
+        account_name="主号",
+        platform="森空岛",
+        game="明日方舟",
+        role={"name": "博士", "uid": "123"},
+    )
+
+
+def _resource(snapshot, name: str):
+    return next(item for item in snapshot.resources if item["name"] == name)
+
+
+def test_missing_recruit_state_future_finish_is_not_completed() -> None:
+    snapshot = _parse(
+        {
+            "currentTs": 1000,
+            "recruit": [{"finishTs": 1600}],
+        }
+    )
+
+    recruit = _resource(snapshot, "公开招募")
+    assert recruit["current"] == 0
+    assert recruit["target"] == 1
+    assert recruit["status"] != "招募已全部完成"
+    assert "全部完成" not in recruit["status"]
+
+
+def test_incomplete_recruit_without_finish_time_degrades_to_in_progress() -> None:
+    snapshot = _parse(
+        {
+            "currentTs": 1000,
+            "recruit": [
+                {"state": 2, "finishTs": 1600},
+                {"state": 2},
+            ],
+        }
+    )
+
+    recruit = _resource(snapshot, "公开招募")
+    assert (recruit["current"], recruit["target"]) == (0, 2)
+    assert recruit["status"] == "招募进行中"
+
+
+def test_explicit_idle_state_still_counts_completed() -> None:
+    snapshot = _parse(
+        {
+            "currentTs": 1000,
+            "recruit": [{"state": 1, "finishTs": -1}],
+        }
+    )
+
+    recruit = _resource(snapshot, "公开招募")
+    assert (recruit["current"], recruit["target"]) == (1, 1)
+    assert recruit["status"] == "招募已全部完成"
+
+
+def test_manufacture_invalid_formula_not_counted_and_not_declared_full() -> None:
+    snapshot = _parse(
+        {
+            "currentTs": 1000,
+            "building": {
+                "manufactures": [
+                    {
+                        "formulaId": "valid",
+                        "complete": 0,
+                        "capacity": 10,
+                        "weight": 1,
+                    },
+                    {
+                        "formulaId": "missing",
+                        "complete": 10,
+                        "capacity": 10,
+                        "weight": 1,
+                    },
+                ]
+            },
+            "manufactureFormulaInfoMap": {"valid": {"weight": 1}},
+        }
+    )
+
+    manufacture = _resource(snapshot, "制造进度")
+    assert (manufacture["current"], manufacture["target"]) == (0, 10)
+    assert manufacture["status"] != "已满"
+    missing = _resource(snapshot, "制造站数据")
+    assert "1 个制造站缺少配方或进度信息" in missing["status"]

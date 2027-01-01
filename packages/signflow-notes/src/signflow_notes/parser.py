@@ -586,27 +586,39 @@ def _parse_skland_arknights(
         else []
     )
     if recruit_entries:
-        completed_recruits = sum(
-            (_as_code(entry.get("state")) or 0) != 2 for entry in recruit_entries
-        )
-        finish_timestamps = [
-            timestamp
-            for entry in recruit_entries
-            if (timestamp := _as_code(entry.get("finishTs"))) is not None
-            and timestamp >= 0
-        ]
-        recruit_status = (
-            "招募已全部完成"
-            if completed_recruits >= len(recruit_entries)
-            else _future_status(
-                _remaining_seconds(
-                    max(finish_timestamps) if finish_timestamps else None,
-                    current_ts,
-                ),
-                action="全部完成",
-                fallback="招募进行中",
-            )
-        )
+        states = [_as_code(entry.get("state")) for entry in recruit_entries]
+        # 已确认协议里 state=1 是槽位空闲/已完成，state=2 是进行中；
+        # 缺失、非数字或未知 code 不能默认算完成。
+        completed_recruits = sum(state == 1 for state in states)
+        if completed_recruits >= len(recruit_entries):
+            recruit_status = "招募已全部完成"
+        elif any(state not in (1, 2) for state in states):
+            recruit_status = "招募状态未知"
+        else:
+            incomplete_entries = [
+                entry for entry, state in zip(recruit_entries, states) if state != 1
+            ]
+            finish_timestamps: list[int] = []
+            timing_complete = current_ts is not None
+            for entry in incomplete_entries:
+                timestamp = _as_code(entry.get("finishTs"))
+                if timestamp is None or timestamp < 0:
+                    timing_complete = False
+                    break
+                finish_timestamps.append(timestamp)
+            if not timing_complete or not finish_timestamps:
+                recruit_status = "招募进行中"
+            else:
+                remaining = _remaining_seconds(max(finish_timestamps), current_ts)
+                recruit_status = (
+                    "招募进行中"
+                    if remaining is None
+                    else _future_status(
+                        remaining,
+                        action="全部完成",
+                        fallback="招募进行中",
+                    )
+                )
         recruit_item = _resource_item(
             "公开招募",
             {},
@@ -697,27 +709,56 @@ def _parse_skland_arknights(
     formula_map = root.get("manufactureFormulaInfoMap")
     manufacture_current = 0
     manufacture_target = 0
-    if isinstance(manufactures, list) and isinstance(formula_map, Mapping):
+    manufacture_missing = 0
+    if isinstance(manufactures, list):
         for manufacture in manufactures:
             if not isinstance(manufacture, Mapping):
+                manufacture_missing += 1
                 continue
-            manufacture_current += _as_int(manufacture.get("complete")) or 0
             formula_id = str(manufacture.get("formulaId") or "")
-            formula = formula_map.get(formula_id)
+            formula = (
+                formula_map.get(formula_id)
+                if isinstance(formula_map, Mapping)
+                else None
+            )
+            complete = _as_int(manufacture.get("complete"))
             capacity = _as_int(manufacture.get("capacity"))
             weight = (
                 _as_int(formula.get("weight")) if isinstance(formula, Mapping) else None
             )
-            if capacity is not None and weight:
+            if (
+                complete is not None
+                and capacity is not None
+                and weight is not None
+                and weight > 0
+            ):
+                manufacture_current += complete
                 manufacture_target += capacity // weight
-    if manufacture_target > 0:
-        manufacture_item = _resource_item(
-            "制造进度",
-            {},
-            pair=(manufacture_current, manufacture_target),
-        )
-        if manufacture_item is not None:
-            resources.append(manufacture_item)
+            else:
+                manufacture_missing += 1
+    if manufacture_target > 0 or manufacture_missing:
+        if manufacture_target > 0:
+            manufacture_status = (
+                "已满"
+                if manufacture_missing == 0
+                and manufacture_current >= manufacture_target
+                else "可用"
+            )
+            manufacture_item = _resource_item(
+                "制造进度",
+                {},
+                pair=(manufacture_current, manufacture_target),
+                status=manufacture_status,
+            )
+            if manufacture_item is not None:
+                resources.append(manufacture_item)
+        if manufacture_missing:
+            resources.append(
+                _status_resource(
+                    "制造站数据",
+                    f"{manufacture_missing} 个制造站缺少配方或进度信息，未计入进度",
+                )
+            )
 
     tradings = building.get("tradings")
     trading_current = 0

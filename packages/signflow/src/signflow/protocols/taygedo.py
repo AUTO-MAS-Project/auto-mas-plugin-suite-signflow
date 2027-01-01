@@ -791,8 +791,11 @@ async def _run_taygedo(
         action_access_token: str,
         action_uid: str,
         action_device_id: str,
+        *,
+        previous_community: list[tuple[str, str, str, str]] | None = None,
+        previous_games: list[dict[str, str]] | None = None,
     ) -> tuple[list[tuple[str, str, str, str]], list[dict[str, str]]]:
-        """并发执行一次社区和游戏日常动作，供鉴权恢复复用。"""
+        """执行社区和游戏日常动作；鉴权恢复时只重跑认证失败项。"""
 
         action_roles = cached_roles
         action_lookup_complete = (
@@ -847,13 +850,61 @@ async def _run_taygedo(
             enabled_games=active_game_ids,
         )
 
+        def is_pending(status: str, reason: str) -> bool:
+            return status not in ("成功", "已签到") and _taygedo_reason_is_auth_failure(
+                reason
+            )
+
+        is_retry = previous_community is not None or previous_games is not None
+        previous_community = previous_community or []
+        previous_games = previous_games or []
+        if is_retry:
+            pending_community_names = {
+                name
+                for name, status, reason, _reward in previous_community
+                if is_pending(status, reason)
+            }
+            pending_community_ids = tuple(
+                community_id
+                for community_id in action_community_ids
+                if TAYGEDO_COMMUNITY_NAMES[community_id] in pending_community_names
+            )
+            pending_games = [
+                item
+                for item in previous_games
+                if is_pending(
+                    str(item.get("status") or ""),
+                    str(item.get("reason") or ""),
+                )
+            ]
+            retry_all_roles = any(
+                item.get("game") == "应用内游戏" for item in pending_games
+            )
+            pending_accounts = {
+                str(item.get("account") or "")
+                for item in pending_games
+                if item.get("game") != "应用内游戏"
+            }
+            pending_roles = (
+                list(action_roles)
+                if retry_all_roles
+                else [
+                    role
+                    for role in action_roles
+                    if _taygedo_role_account(role) in pending_accounts
+                ]
+            )
+        else:
+            pending_community_ids = action_community_ids
+            pending_roles = list(action_roles)
+
         async def run_community() -> list[tuple[str, str, str, str]]:
             try:
                 return await _community_sign(
                     action_access_token,
                     action_uid,
                     action_device_id,
-                    community_ids=action_community_ids,
+                    community_ids=pending_community_ids,
                     proxy=proxy,
                 )
             except asyncio.CancelledError:
@@ -869,10 +920,12 @@ async def _run_taygedo(
                         failure_reason,
                         "",
                     )
-                    for community_id in action_community_ids
+                    for community_id in pending_community_ids
                 ]
 
         async def run_games() -> list[dict[str, str]]:
+            if is_retry and not pending_roles:
+                return []
             try:
                 return await _sign_taygedo_games(
                     action_access_token,
@@ -880,7 +933,7 @@ async def _run_taygedo(
                     action_device_id,
                     account,
                     proxy=proxy,
-                    roles=action_roles,
+                    roles=pending_roles,
                     lookup_complete=action_lookup_complete,
                     enabled_games=active_game_ids,
                 )
@@ -899,7 +952,7 @@ async def _run_taygedo(
                             "reason": reason,
                         }
                     ]
-                    if active_game_ids
+                    if active_game_ids and (not is_retry or pending_roles)
                     else []
                 )
 
@@ -908,14 +961,30 @@ async def _run_taygedo(
         async with asyncio.TaskGroup() as action_group:
             community_handle = (
                 action_group.create_task(run_community())
-                if action_community_ids
+                if pending_community_ids
                 else None
             )
             game_handle = (
-                action_group.create_task(run_games()) if active_game_ids else None
+                action_group.create_task(run_games())
+                if active_game_ids and (not is_retry or pending_roles)
+                else None
             )
         community_results = community_handle.result() if community_handle else []
         game_results = game_handle.result() if game_handle else []
+        if is_retry:
+            settled_community = [
+                item for item in previous_community if not is_pending(item[1], item[2])
+            ]
+            settled_games = [
+                item
+                for item in previous_games
+                if not is_pending(
+                    str(item.get("status") or ""),
+                    str(item.get("reason") or ""),
+                )
+            ]
+            community_results = settled_community + community_results
+            game_results = settled_games + game_results
         return community_results, game_results
 
     async def run_main_flow() -> None:
@@ -969,6 +1038,8 @@ async def _run_taygedo(
                                 access_token,
                                 uid,
                                 request_device_id or _stable_device_id(access_token),
+                                previous_community=community_results,
+                                previous_games=game_results,
                             )
                         else:
                             community_results, game_results = [], []
@@ -1182,6 +1253,14 @@ def _enabled_game_ids(enabled_games: frozenset[str] | None) -> tuple[str, ...] |
     return tuple(game_id for game_id in TAYGEDO_GAME_IDS if game_id in enabled_games)
 
 
+def _taygedo_role_account(role: Mapping[str, object]) -> str:
+    """构造与游戏日常结果行一致的账号标签，供鉴权恢复时定位失败角色。"""
+
+    role_id = str(role.get("roleId") or "")
+    role_name = str(role.get("roleName") or role_id)
+    return f"{role_name}/{role_name}({role_id})"
+
+
 async def _sign_taygedo_games(
     access_token: str,
     uid: str,
@@ -1256,10 +1335,9 @@ async def _sign_taygedo_games(
     ) -> dict[str, str]:
         game_id = role["gameId"]
         role_id = role["roleId"]
-        role_name = role.get("roleName") or role_id
         game_name = _taygedo_game_name(game_id, role.get("gameName"))
         # 角色卡是本次结果的权威名称，不能继续沿用旧凭据中的异环别名。
-        role_account = f"{role_name}/{role_name}({role_id})"
+        role_account = _taygedo_role_account(role)
         try:
             state_result, rewards_result = await asyncio.gather(
                 _get_game_sign_state(
@@ -1362,6 +1440,7 @@ async def _get_taygedo_game_roles_with_status(
     它的查询失败算进「角色接口是否查全」。
     """
 
+    queried_game_ids = TAYGEDO_GAME_IDS if game_ids is None else game_ids
     async with create_community_client(proxy=proxy) as client:
         # 角色卡响应带有明确 gameId，是区分幻塔和异环的唯一可靠来源。
         try:
@@ -1390,67 +1469,109 @@ async def _get_taygedo_game_roles_with_status(
                 if (role := _normalise_game_role(raw_role))
                 and (game_ids is None or str(role.get("gameId") or "") in game_ids)
             ]
-            if roles:
+            covered_game_ids = {
+                str(role.get("gameId") or "")
+                for role in roles
+                if str(role.get("gameId") or "") in queried_game_ids
+            }
+            missing_game_ids = tuple(
+                game_id
+                for game_id in queried_game_ids
+                if game_id not in covered_game_ids
+            )
+            if not missing_game_ids:
                 return _deduplicate_game_roles(roles), True
-            # 角色卡可能只返回未绑定的空卡，继续查询角色列表获取已绑定角色。
+            # 主角色卡只覆盖部分游戏时，只为缺失的游戏回查旧接口，再把
+            # 两边角色合并去重；不能因为任一游戏有有效角色就提前结束。
+            legacy_roles, legacy_complete = await _query_taygedo_legacy_roles(
+                client,
+                access_token,
+                uid,
+                device_id,
+                missing_game_ids,
+                proxy=proxy,
+            )
+            return (
+                _deduplicate_game_roles([*roles, *legacy_roles]),
+                legacy_complete,
+            )
         except Exception as exc:
             # 角色卡的明确鉴权失败不能被静默降级，否则社区签到成功时不会触发恢复。
             if _taygedo_reason_is_auth_failure(str(exc)):
                 raise
             logger.debug(f"获取塔吉多游戏角色卡跳过: {type(exc).__name__}")
 
-        roles: list[dict[str, str]] = []
-        failed_game_ids: set[str] = set()
-
-        async def load_roles(
-            game_id: str,
-        ) -> tuple[list[dict[str, str]], bool]:
-            try:
-                response = await client.get(
-                    GAME_ROLES_URL,
-                    params={"gameId": game_id},
-                    headers=_native_headers(
-                        access_token,
-                        uid,
-                        device_id,
-                        app_version=APP_VERSION,
-                    ),
-                    timeout=30.0,
-                )
-                data = _read_json(response, f"塔吉多角色({game_id})")
-                if not _is_code(data.get("code"), 0):
-                    error = _api_error(f"塔吉多角色({game_id})", response, data)
-                    if _taygedo_reason_is_auth_failure(str(error)):
-                        raise error
-                    return [], False
-                # getGameRoles 的响应只返回 roleId/roleName，游戏归属由本次查询参数决定。
-                roles = [
-                    role
-                    for raw_role in _extract_role_records(data.get("data"))
-                    if (
-                        role := _normalise_game_role(
-                            raw_role,
-                            expected_game_id=game_id,
-                        )
-                    )
-                ]
-                return roles, True
-            except Exception as exc:
-                # 保留明确的鉴权失败给上层的一次受控 refresh；普通单游戏失败继续部分回退。
-                if _taygedo_reason_is_auth_failure(str(exc)):
-                    raise
-                logger.debug(f"获取塔吉多游戏角色 {game_id} 跳过: {type(exc).__name__}")
-                return [], False
-
-        # 旧接口按请求参数返回角色；最终按游戏 ID 和角色 ID 去重，避免重复映射。
-        queried_game_ids = TAYGEDO_GAME_IDS if game_ids is None else game_ids
-        role_batches = await asyncio.gather(
-            *(load_roles(game_id) for game_id in queried_game_ids)
+        return await _query_taygedo_legacy_roles(
+            client,
+            access_token,
+            uid,
+            device_id,
+            queried_game_ids,
+            proxy=proxy,
         )
-        for game_id, (batch, query_ok) in zip(queried_game_ids, role_batches):
-            roles.extend(batch)
-            if not query_ok:
-                failed_game_ids.add(game_id)
+
+
+async def _query_taygedo_legacy_roles(
+    client: httpx.AsyncClient,
+    access_token: str,
+    uid: str,
+    device_id: str,
+    game_ids: tuple[str, ...],
+    *,
+    proxy: str | None,
+) -> tuple[list[dict[str, str]], bool]:
+    """按指定游戏查询旧角色接口；只把未查全的游戏标成失败。"""
+
+    del proxy  # 客户端已经由调用方按代理创建，保留参数方便未来重试。
+    roles: list[dict[str, str]] = []
+    failed_game_ids: set[str] = set()
+
+    async def load_roles(
+        game_id: str,
+    ) -> tuple[list[dict[str, str]], bool]:
+        try:
+            response = await client.get(
+                GAME_ROLES_URL,
+                params={"gameId": game_id},
+                headers=_native_headers(
+                    access_token,
+                    uid,
+                    device_id,
+                    app_version=APP_VERSION,
+                ),
+                timeout=30.0,
+            )
+            data = _read_json(response, f"塔吉多角色({game_id})")
+            if not _is_code(data.get("code"), 0):
+                error = _api_error(f"塔吉多角色({game_id})", response, data)
+                if _taygedo_reason_is_auth_failure(str(error)):
+                    raise error
+                return [], False
+            # getGameRoles 的响应只返回 roleId/roleName，游戏归属由本次查询参数决定。
+            roles = [
+                role
+                for raw_role in _extract_role_records(data.get("data"))
+                if (
+                    role := _normalise_game_role(
+                        raw_role,
+                        expected_game_id=game_id,
+                    )
+                )
+            ]
+            return roles, True
+        except Exception as exc:
+            # 保留明确的鉴权失败给上层的一次受控 refresh；普通单游戏失败继续部分回退。
+            if _taygedo_reason_is_auth_failure(str(exc)):
+                raise
+            logger.debug(f"获取塔吉多游戏角色 {game_id} 跳过: {type(exc).__name__}")
+            return [], False
+
+    # 旧接口按请求参数返回角色；最终按游戏 ID 和角色 ID 去重，避免重复映射。
+    role_batches = await asyncio.gather(*(load_roles(game_id) for game_id in game_ids))
+    for game_id, (batch, query_ok) in zip(game_ids, role_batches):
+        roles.extend(batch)
+        if not query_ok:
+            failed_game_ids.add(game_id)
 
     return _deduplicate_game_roles(roles), not failed_game_ids
 
@@ -2063,8 +2184,23 @@ def _api_error(
 
 
 def _is_already_signed(message: str) -> bool:
+    """只认无歧义的已签到肯定文案；错误提示里解释性出现“签到过”不算。"""
+
+    text = str(message or "").strip()
+    if not text:
+        return False
     return any(
-        marker in message for marker in ("已签到", "已经签到", "签到过", "重复签到")
+        marker in text
+        for marker in (
+            "已签到",
+            "已经签到",
+            "今日已签到",
+            "今天已签到",
+            "请勿重复签到",
+            "请勿重复签到",
+            "无需重复签到",
+            "已经完成签到",
+        )
     )
 
 

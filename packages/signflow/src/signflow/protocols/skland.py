@@ -83,7 +83,7 @@ _SERVER_CLOCK_TTL = 300.0
 SKLAND_APP_CODE = "4ca99fa6b56cc2ba"
 SKLAND_GRANT_CODE_URL = "https://as.hypergryph.com/user/oauth2/v2/grant"
 SKLAND_CRED_CODE_URL = "https://zonai.skland.com/web/v1/user/auth/generate_cred_by_code"
-SKLAND_REFRESH_URL = "https://zonai.skland.com/web/v1/auth/refresh"
+SKLAND_REFRESH_URL = "https://zonai.skland.com/api/v1/auth/refresh"
 SKLAND_BINDING_URL = "https://zonai.skland.com/api/v1/game/player/binding"
 SKLAND_PLAYER_INFO_URL = "https://zonai.skland.com/api/v1/game/player/info"
 SKLAND_ARKNIGHTS_SIGN_URL = "https://zonai.skland.com/api/v1/game/attendance"
@@ -850,21 +850,16 @@ async def refresh_skland_session_credential(
     *,
     timeout: float | None = None,
 ) -> dict[str, str]:
-    """使用当前 cred 刷新森空岛接口签名 Token。"""
+    """使用当前 cred 刷新森空岛接口签名 Token。
 
-    if not credential["cred"] or not credential["token"]:
+    续期接口只接受 ``cred`` 请求头，不要求旧 ``token``，也不做接口签名；
+    旧实现走网页端签名刷新在凭据自然过期后无法续期。
+    """
+
+    del device_id  # 参数保留兼容既有调用签名；无签名续期不使用设备头。
+    if not credential["cred"]:
         raise ValueError("森空岛缺少可刷新的 cred")
-    await _sync_skland_time(client)
-    headers = build_skland_signed_headers(
-        credential["token"],
-        path="/web/v1/auth/refresh",
-        body_or_query="",
-        device_id=device_id,
-        headers=_skland_credential_headers(
-            credential["cred"],
-            credential["token"],
-        ),
-    )
+    headers = _skland_credential_headers(credential["cred"])
     if timeout is None:
         response = await client.get(SKLAND_REFRESH_URL, headers=headers)
     else:
@@ -1288,39 +1283,52 @@ async def _run_skland_sign_in(
                     return True
 
             return False
+        except SklandAuthenticationError:
+            # 认证失败必须交给上层续期/重登，不能当成「今日未签到」继续提交。
+            raise
         except Exception as e:
             _log_skland_exception("检查森空岛签到状态失败", e)
             return False
 
-    async def sign_for_arknights(cred, sign_token) -> dict[str, object]:
-        """方舟签到"""
+    async def sign_for_arknights(
+        cred, sign_token, state: dict[str, object]
+    ) -> dict[str, object]:
+        """方舟签到；沿用该游戏检查点，只处理尚未得到结果的角色。"""
         characters = await get_binding_list(
             cred, sign_token, app_code_override="arknights"
         )
-        reward_map: dict[str, str] = {}
-        failure_reasons: dict[str, str] = {}
-        result = {
-            "成功": [],
-            "重复": [],
-            "失败": [],
-            "总计": len(characters),
-            "奖励": reward_map,
-            "失败原因": failure_reasons,
-        }
+        result = state["result"]
+        processed: set[tuple[int, str, str]] = state["processed"]
+        assert isinstance(result, dict)
+        assert isinstance(processed, set)
+        reward_map = result["奖励"]
+        failure_reasons = result["失败原因"]
+        result["总计"] = len(characters)
+        pending = [
+            index
+            for index, character in enumerate(characters)
+            if (
+                index,
+                str(character.get("uid") or ""),
+                str(_get_arknights_game_id(character) or ""),
+            )
+            not in processed
+        ]
 
         attendance_states = await asyncio.gather(
             *(
                 check_attendance_today(
                     cred,
                     sign_token,
-                    character.get("uid", ""),
-                    _get_arknights_game_id(character),
+                    characters[index].get("uid", ""),
+                    _get_arknights_game_id(characters[index]),
                 )
-                for character in characters
+                for index in pending
             )
         )
 
-        for index, character in enumerate(characters):
+        for position, index in enumerate(pending):
+            character = characters[index]
             nick_name = character.get("nickName", "")
             channel_name = character.get("channelName", "森空岛")
             uid = character.get("uid", "")
@@ -1331,10 +1339,12 @@ async def _run_skland_sign_in(
                 else f"{nick_name}/{channel_name}"
             )
             game_id = _get_arknights_game_id(character)
+            role_key = (index, str(uid or ""), str(game_id or ""))
 
-            if attendance_states[index]:
+            if attendance_states[position]:
                 result["重复"].append(character_name)
                 logger.info(f"{character_name} 今天已经签到过了")
+                processed.add(role_key)
                 continue
 
             body = {
@@ -1379,13 +1389,17 @@ async def _run_skland_sign_in(
                     else:
                         logger.info(f"{character_name} 签到成功")
 
+            except SklandAuthenticationError:
+                # 保留此前角色的检查点；该角色留给续期后的唯一一次重试。
+                raise
             except Exception as e:
                 result["失败"].append(character_name)
                 failure_reasons[character_name] = _log_skland_exception(
                     "明日方舟签到失败", e
                 )
 
-            if index < len(characters) - 1:
+            processed.add(role_key)
+            if position < len(pending) - 1:
                 await asyncio.sleep(SKLAND_SIGN_INTERVAL)
 
         return result
@@ -1413,13 +1427,21 @@ async def _run_skland_sign_in(
         response = await client.post(endfield_sign_url, headers=headers)
         return _parse_json_object(response, allow_already_signed=True)
 
-    async def sign_for_endfield(cred, sign_token) -> dict[str, object]:
-        """终末地签到"""
+    async def sign_for_endfield(
+        cred, sign_token, state: dict[str, object]
+    ) -> dict[str, object]:
+        """终末地签到；沿用该游戏检查点，只处理尚未得到结果的角色。"""
         characters = await get_binding_list(
             cred, sign_token, app_code_override="endfield"
         )
+        result = state["result"]
+        processed: set[tuple[int, str, str]] = state["processed"]
+        assert isinstance(result, dict)
+        assert isinstance(processed, set)
+        reward_map = result["奖励"]
+        failure_reasons = result["失败原因"]
         role_items = []
-        for character in characters:
+        for character_index, character in enumerate(characters):
             roles = character.get("roles") or []
             if not isinstance(roles, list):
                 roles = []
@@ -1435,22 +1457,29 @@ async def _run_skland_sign_in(
                     if role_id
                     else f"{nickname}/{channel_name}"
                 )
-                role_items.append((character, role, character_name, game_name))
+                role_items.append(
+                    (
+                        character_index,
+                        role,
+                        character_name,
+                        game_name,
+                        str(role_id or ""),
+                        str(role.get("serverId") or ""),
+                    )
+                )
+        result["总计"] = len(role_items)
+        pending = [
+            item for item in role_items if (item[0], item[4], item[5]) not in processed
+        ]
 
-        reward_map: dict[str, str] = {}
-        failure_reasons: dict[str, str] = {}
-        result = {
-            "成功": [],
-            "重复": [],
-            "失败": [],
-            "总计": len(role_items),
-            "奖励": reward_map,
-            "失败原因": failure_reasons,
-        }
-
-        for index, (_character, role, character_name, game_name) in enumerate(
-            role_items
-        ):
+        for position, (
+            character_index,
+            role,
+            character_name,
+            game_name,
+            role_id_value,
+            server_id_value,
+        ) in enumerate(pending):
             try:
                 rsp = await do_sign_for_endfield(cred, sign_token, role)
                 if rsp.get("code") != 0:
@@ -1478,46 +1507,131 @@ async def _run_skland_sign_in(
                         )
                     else:
                         logger.info(f"{character_name} 签到成功")
+            except SklandAuthenticationError:
+                # 保留此前角色的检查点；该角色留给续期后的唯一一次重试。
+                raise
             except Exception as e:
                 result["失败"].append(character_name)
                 failure_reasons[character_name] = _log_skland_exception(
                     "终末地签到失败", e
                 )
 
-            if index < len(role_items) - 1:
+            processed.add((character_index, role_id_value, server_id_value))
+            if position < len(pending) - 1:
                 await asyncio.sleep(SKLAND_SIGN_INTERVAL)
 
         return result
 
-    async def run_sign(credential: dict[str, str]) -> dict[str, object]:
-        cred = credential["cred"]
-        sign_token = credential["token"]
+    def make_game_state() -> dict[str, object]:
+        """一个游戏的签到检查点：结果、已处理角色和终态标记。"""
+
+        return {
+            "result": {
+                "成功": [],
+                "重复": [],
+                "失败": [],
+                "总计": 0,
+                "奖励": {},
+                "失败原因": {},
+            },
+            "processed": set(),
+            "finished": False,
+        }
+
+    game_keys = (
+        ["arknights", "endfield"]
+        if app_code == "all"
+        else ["endfield" if app_code == "endfield" else "arknights"]
+    )
+    game_states = {key: make_game_state() for key in game_keys}
+
+    def finish_with_failure(key: str, reason: str) -> None:
+        """给尚未完成的游戏记一条失败，不覆盖已经取得的成功检查点。"""
+
+        state = game_states[key]
+        if state["finished"]:
+            return
+        result = state["result"]
+        assert isinstance(result, dict)
+        if reason and reason not in result["失败"]:
+            result["失败"].append(reason)
+            result["失败原因"][reason] = reason
+        state["finished"] = True
+
+    async def run_pending_games(active_credential: dict[str, str]) -> None:
+        """执行尚未结束的游戏；鉴权错误由外层统一续期且只重试未完成项。"""
+
+        cred = active_credential["cred"]
+        sign_token = active_credential["token"]
         if not cred or not sign_token:
             raise ValueError("森空岛凭据不完整")
-        if app_code == "all":
-            # 两个游戏的角色绑定彼此独立；单个游戏接口异常时保留另一侧结果。
+        for key in game_keys:
+            state = game_states[key]
+            if state["finished"]:
+                continue
             try:
-                ar = await sign_for_arknights(cred, sign_token)
+                if key == "arknights":
+                    await sign_for_arknights(cred, sign_token, state)
+                else:
+                    await sign_for_endfield(cred, sign_token, state)
             except SklandAuthenticationError:
                 raise
-            except Exception as exc:
-                reason = _log_skland_exception("明日方舟角色列表/签到失败", exc)
-                ar = {"成功": [], "重复": [], "失败": [reason], "总计": 0}
-            try:
-                ef = await sign_for_endfield(cred, sign_token)
-            except SklandAuthenticationError:
+            except asyncio.CancelledError:
                 raise
             except Exception as exc:
-                reason = _log_skland_exception("终末地角色列表/签到失败", exc)
-                ef = {"成功": [], "重复": [], "失败": [reason], "总计": 0}
-            return {"arknights": ar, "endfield": ef}
-        if app_code == "endfield":
-            return wrap_single_game_result(
-                "endfield", await sign_for_endfield(cred, sign_token)
-            )
-        return wrap_single_game_result(
-            "arknights", await sign_for_arknights(cred, sign_token)
-        )
+                stage = (
+                    "明日方舟角色列表/签到失败"
+                    if key == "arknights"
+                    else "终末地角色列表/签到失败"
+                )
+                finish_with_failure(key, _log_skland_exception(stage, exc))
+            else:
+                state["finished"] = True
+
+    async def renew_credential(current: dict[str, str]) -> dict[str, str]:
+        """先走 cred-only 续期；任何普通失败都自动改用 OAuth 重签一次。"""
+
+        try:
+            return await refresh_skland_session_credential(client, current, device_id)
+        except asyncio.CancelledError:
+            raise
+        except Exception as refresh_error:
+            if not current["oauthToken"]:
+                raise SklandAuthenticationError(
+                    "森空岛凭据已失效且无法自动续期，请重新登录获取凭据"
+                ) from refresh_error
+            try:
+                return await prepare_skland_session_credential(
+                    client,
+                    current["oauthToken"],
+                    device_id,
+                )
+            except asyncio.CancelledError:
+                raise
+            except Exception as oauth_error:
+                raise SklandAuthenticationError(
+                    "森空岛凭据自动续期失败，请重新登录获取凭据"
+                ) from oauth_error
+
+    persisted = str(token or "").strip()
+
+    async def persist_credential(current: dict[str, str]) -> None:
+        """在锁内即时写穿已轮换凭据；失败仍保留收尾回调的重试机会。"""
+
+        nonlocal persisted
+        if on_credential_update is None:
+            return
+        serialized = serialize_skland_credential(current)
+        if not serialized or serialized == persisted:
+            return
+        try:
+            await on_credential_update(serialized)
+        except asyncio.CancelledError:
+            raise
+        except Exception as e:
+            _log_skland_exception("森空岛凭据回写失败", e)
+            return
+        persisted = serialized
 
     try:
         credential = parse_skland_credential(token)
@@ -1529,38 +1643,55 @@ async def _run_skland_sign_in(
                 credential,
                 device_id,
             )
+            await persist_credential(credential)
+            renewed = False
             try:
-                result = await run_sign(credential)
-            except SklandAuthenticationError:
-                try:
-                    credential = await refresh_skland_session_credential(
-                        client,
-                        credential,
-                        device_id,
-                    )
-                except SklandAuthenticationError:
-                    if not credential["oauthToken"]:
-                        raise
-                    credential = await prepare_skland_session_credential(
-                        client,
-                        credential["oauthToken"],
-                        device_id,
-                    )
-                result = await run_sign(credential)
+                while True:
+                    try:
+                        await run_pending_games(credential)
+                        break
+                    except SklandAuthenticationError:
+                        if renewed:
+                            reason = "森空岛凭据续期后仍未通过认证，请重新登录获取凭据"
+                            for key in game_keys:
+                                finish_with_failure(key, reason)
+                            break
+                        try:
+                            credential = await renew_credential(credential)
+                        except asyncio.CancelledError:
+                            raise
+                        except SklandAuthenticationError as renew_error:
+                            reason = str(renew_error)
+                            for key in game_keys:
+                                finish_with_failure(key, reason)
+                            break
+                        await persist_credential(credential)
+                        renewed = True
+            finally:
+                # 正常结束或中途异常都尽量把本轮已取得的新凭据写回。
+                await persist_credential(credential)
 
-        serialized = serialize_skland_credential(credential)
-        if (
-            on_credential_update is not None
-            and serialized
-            and serialized != str(token or "").strip()
-        ):
-            try:
-                await on_credential_update(serialized)
-            except Exception as e:
-                _log_skland_exception("森空岛凭据回写失败", e)
+        if app_code == "all":
+            result = {
+                key: game_states[key]["result"] for key in ("arknights", "endfield")
+            }
+        else:
+            key = "endfield" if app_code == "endfield" else "arknights"
+            result = wrap_single_game_result(key, game_states[key]["result"])
         return result
+    except asyncio.CancelledError:
+        raise
     except Exception as e:
         reason = _log_skland_exception("森空岛签到失败", e)
+        if "game_states" in locals():
+            for key in game_keys:
+                finish_with_failure(key, reason)
+            if app_code == "all":
+                return {
+                    key: game_states[key]["result"] for key in ("arknights", "endfield")
+                }
+            key = "endfield" if app_code == "endfield" else "arknights"
+            return wrap_single_game_result(key, game_states[key]["result"])
         return {"成功": [], "重复": [], "失败": [reason], "总计": 0}
 
 

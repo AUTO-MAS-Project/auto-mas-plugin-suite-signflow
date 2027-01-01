@@ -143,10 +143,9 @@ class ActivityCollector:
         """
 
         self.detach()
-        self._invalidate(None, None)
 
     def detach(self) -> None:
-        """解除全部配置信号订阅；未订阅时直接返回。"""
+        """解除全部配置信号订阅并清空缓存，保留当前代数供重挂接。"""
 
         for node, options in self._subscriptions:
             try:
@@ -154,6 +153,7 @@ class ActivityCollector:
             except Exception as error:
                 logger.warning(f"便笺缓存解订失败: {error}")
         self._subscriptions.clear()
+        self._invalidate(None, None)
 
     # ──────────────── 查询 ────────────────
 
@@ -165,6 +165,8 @@ class ActivityCollector:
     ) -> tuple[CommunityActivitySnapshot, ...]:
         """按账号缓存便笺；并发查询等待后仅补查尚未缓存的账号。"""
 
+        # 调用方可能传一次性迭代器；跨重试复用前先固化，避免重选账号时被耗尽。
+        requested_ids = None if account_ids is None else tuple(account_ids)
         async with self._lock:
             while True:
                 try:
@@ -174,8 +176,9 @@ class ActivityCollector:
                         "游戏社区核心插件未启用，无法查询日常便笺"
                     ) from error
                 generation = community.revision()
+                self._prune_cache(generation)
                 selected_ids = tuple(
-                    item.uid for item in self._selected_accounts(account_ids)
+                    item.uid for item in self._selected_accounts(requested_ids)
                 )
                 now = monotonic()
                 results: dict[str, tuple[CommunityActivitySnapshot, ...]] = {}
@@ -195,7 +198,7 @@ class ActivityCollector:
                 except ValueError:
                     raise
                 except Exception as error:
-                    if revision != self._revision:
+                    if self._revision_changed(community, generation, revision):
                         continue
                     logger.warning(
                         format_exception_reason(
@@ -213,11 +216,13 @@ class ActivityCollector:
                                 for frame in traceback.extract_tb(error.__traceback__)
                             )
                         )
+                    if self._revision_changed(community, generation, revision):
+                        continue
                     collected = self.failures(missing_ids)
                     if not collected:
                         raise
                 # 等待上游期间账号可能被删除、修改；旧响应不能进入新配置的缓存
-                if revision != self._revision:
+                if self._revision_changed(community, generation, revision):
                     continue
                 by_account: dict[str, list[CommunityActivitySnapshot]] = {
                     uid: [] for uid in missing_ids
@@ -241,6 +246,30 @@ class ActivityCollector:
                     )
                     results[account_uid] = items
                 return tuple(item for uid in selected_ids for item in results[uid])
+
+    def _revision_changed(
+        self, community: Any, generation: int, local_revision: int
+    ) -> bool:
+        """本地解订/失效或核心账号代数变化都使旧响应作废。"""
+
+        if local_revision != self._revision:
+            return True
+        try:
+            return _community().revision() != generation
+        except Exception:
+            # 核心门面不可读时不能把旧响应当作当前账号的结果；回到循环顶部
+            # 再由既有的「未启用」错误路径报告。
+            return True
+
+    def _prune_cache(self, generation: int) -> None:
+        """切换到新账号代数时清掉旧代条目，避免已删除账号快照滞留。"""
+
+        current = monotonic()
+        self._cache = {
+            key: entry
+            for key, entry in self._cache.items()
+            if key[0] == generation and entry.expires_at > current
+        }
 
     async def collect(
         self,

@@ -387,3 +387,27 @@ def test_sign_in_is_not_replayed_on_server_error(monkeypatch: Any) -> None:
         asyncio.run(client.request("/apihub/app/api/signIn", payload={"gids": "2"}))
 
     assert http.calls == 1
+
+
+def test_sign_in_is_not_replayed_after_read_timeout(monkeypatch: Any) -> None:
+    """写请求第一次已被服务端处理但客户端读超时，也不能自动再 POST。"""
+
+    class _TimeoutClient:
+        def __init__(self) -> None:
+            self.calls = 0
+
+        async def request(self, method: str, url: str, **kwargs: Any) -> Any:
+            del method, url, kwargs
+            self.calls += 1
+            raise httpx.ReadTimeout("server processed but response timed out")
+
+        async def aclose(self) -> None:
+            return None
+
+    http = _TimeoutClient()
+    client = _bbs_client_with(http)
+
+    with pytest.raises(httpx.ReadTimeout):
+        asyncio.run(client.request("/apihub/app/api/signIn", payload={"gids": "2"}))
+
+    assert http.calls == 1

@@ -32,6 +32,8 @@ const instrumentedPanelSource = panelSource.replace(
           loginError,
           signTimeDraft,
           signFallbackDraft,
+          signPendingChanges,
+          signFailedFields,
           signSettingsSaveError,
           signSettingsTimeError,
           signSettingsFallbackError,
@@ -497,4 +499,42 @@ test("卸载面板时清掉扫码计时器并作废旧轮次", async () => {
     globalThis.setTimeout = originalSetTimeout;
     globalThis.clearTimeout = originalClearTimeout;
   }
+});
+
+test("关闭兜底保存失败后重试按最终关闭状态校验并清除失败态", async () => {
+  const harness = createHarness();
+  const hostSign = harness.panel.values.value.sign;
+  hostSign.time = "08:00";
+  hostSign.fallback_enabled = true;
+  hostSign.fallback_time = "09:00";
+  harness.hook.state.signTimeDraft.value = "07:00";
+  harness.hook.state.signFallbackDraft.value = "09:00";
+  harness.setSaveResult({ ok: false, code: "save_failed", message: "保存失败" });
+
+  harness.hook.setSignSwitch("fallbackEnabled", false);
+  await Promise.resolve();
+  await Promise.resolve();
+  const failedCall = harness.saveCalls[harness.saveCalls.length - 1];
+  assert.deepEqual(failedCall.changes, [
+    { group: "sign", field: "fallback_enabled", value: false },
+  ]);
+  assert.equal(harness.hook.state.signSettingsSaveError.value, "保存失败");
+
+  harness.setSaveResult({ ok: true });
+  harness.hook.retrySignSave();
+  await Promise.resolve();
+  await Promise.resolve();
+  await Promise.resolve();
+
+  const last = harness.saveCalls[harness.saveCalls.length - 1];
+  assert.notEqual(last, failedCall);
+  const values = Object.fromEntries(
+    last.changes.map(change => [change.field, change.value]),
+  );
+  assert.equal(values.fallback_enabled, false);
+  assert.equal(values.time, "07:00");
+  assert.equal(harness.hook.state.signSettingsSaveError.value, "");
+  assert.deepEqual([...harness.hook.state.signPendingChanges.value], []);
+  assert.deepEqual([...harness.hook.state.signFailedFields.value], []);
+  assert.equal(harness.hook.state.signSettingsFallbackError.value, "");
 });

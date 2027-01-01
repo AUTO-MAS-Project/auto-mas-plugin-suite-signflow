@@ -1,0 +1,315 @@
+#   SignFlow: AUTO-MAS 游戏社区核心插件
+#   Copyright © 2025-2026 AUTO-MAS Team
+
+#   This file is part of SignFlow.
+
+#   SignFlow is free software: you can redistribute it and/or modify
+#   it under the terms of the GNU Affero General Public License as
+#   published by the Free Software Foundation, either version 3 of the
+#   License, or (at your option) any later version.
+
+"""塔吉多已签到判定、角色覆盖和鉴权恢复检查点。"""
+
+from __future__ import annotations
+
+import asyncio
+from typing import Any
+
+import httpx
+from signflow.protocols import taygedo
+
+
+class _Client:
+    async def __aenter__(self) -> "_Client":
+        return self
+
+    async def __aexit__(self, *_args: object) -> bool:
+        return False
+
+
+def test_error_message_containing_signed_substring_is_not_already_signed(
+    monkeypatch: Any,
+) -> None:
+    """'签到过程中发生错误' 虽含三个字，code=500 仍是可重试失败。"""
+
+    async def post(url: str, **kwargs: Any) -> httpx.Response:
+        del url, kwargs
+        return httpx.Response(
+            200,
+            json={"code": 500, "msg": "签到过程中发生错误，请稍后重试"},
+        )
+
+    client = _Client()
+    client.post = post  # type: ignore[attr-defined]
+    monkeypatch.setattr(taygedo, "create_community_client", lambda **kwargs: client)
+
+    with pytest_raises_value_error("code=500"):
+        asyncio.run(taygedo._submit_game_sign("access", "1256", "role-1", proxy=None))
+
+
+def pytest_raises_value_error(match: str) -> Any:
+    import pytest
+
+    return pytest.raises(ValueError, match=match)
+
+
+def test_real_already_signed_message_is_still_recognized() -> None:
+    assert taygedo._is_already_signed("今日已签到，请勿重复签到")
+    assert taygedo._is_already_signed("您已经签到过了")
+    assert not taygedo._is_already_signed("签到过程中发生错误，请稍后重试")
+
+
+def test_partial_role_cards_backfill_only_missing_games(monkeypatch: Any) -> None:
+    """主角色卡只有 A 时，B 空卡仍须查旧接口并补出 B 的角色。"""
+
+    queried: list[str] = []
+
+    async def get(url: str, **kwargs: Any) -> httpx.Response:
+        if url == taygedo.GAME_RECORD_CARDS_URL:
+            return httpx.Response(
+                200,
+                json={
+                    "code": 0,
+                    "data": [
+                        {
+                            "gameId": "1256",
+                            "roleId": "a-role",
+                            "roleName": "幻塔角色",
+                        }
+                    ],
+                },
+            )
+        if url == taygedo.GAME_ROLES_URL:
+            game_id = str(kwargs["params"]["gameId"])
+            queried.append(game_id)
+            return httpx.Response(
+                200,
+                json={
+                    "code": 0,
+                    "data": [{"roleId": f"role-{game_id}", "roleName": "B角色"}],
+                },
+            )
+        raise AssertionError(f"unexpected {url}")
+
+    client = _Client()
+    client.get = get  # type: ignore[attr-defined]
+    monkeypatch.setattr(taygedo, "create_community_client", lambda **kwargs: client)
+
+    roles, complete = asyncio.run(
+        taygedo._get_taygedo_game_roles_with_status(
+            "access",
+            "uid",
+            "device",
+            proxy=None,
+            game_ids=("1256", "1289"),
+        )
+    )
+
+    assert complete is True
+    assert queried == ["1289"]
+    assert {(role["gameId"], role["roleId"]) for role in roles} == {
+        ("1256", "a-role"),
+        ("1289", "role-1289"),
+    }
+
+
+def test_auth_retry_only_retries_failed_role_and_preserves_other_reward(
+    monkeypatch: Any,
+) -> None:
+    """首轮 A 成功、B 401；续期后 A 不应再查询，即使它会超时。"""
+
+    raw = '{"accessToken":"old-access","refreshToken":"old-refresh","uid":"u1","deviceId":"device"}'
+    a_state_calls = 0
+    b_state_calls = 0
+    refresh_calls = 0
+    community_calls = 0
+
+    async def fake_refresh(
+        raw_token: str, *, proxy: str | None = None
+    ) -> dict[str, Any]:
+        nonlocal refresh_calls
+        del raw_token, proxy
+        refresh_calls += 1
+        return {
+            "accessToken": "new-access",
+            "refreshToken": "new-refresh",
+            "uid": "u1",
+            "deviceId": "device",
+        }
+
+    async def fake_sign_games(
+        access_token: str,
+        uid: str,
+        device_id: str,
+        account: str,
+        *,
+        proxy: str | None,
+        roles: list[dict[str, str]] | None = None,
+        lookup_complete: bool | None = None,
+        enabled_games: frozenset[str] | None = None,
+    ) -> list[dict[str, str]]:
+        nonlocal a_state_calls, b_state_calls
+        del access_token, uid, device_id, account, proxy, lookup_complete, enabled_games
+        results = []
+        for role in roles or []:
+            if role["roleId"] == "A":
+                a_state_calls += 1
+                if a_state_calls > 1:
+                    raise AssertionError("已成功的 A 不应在续期后被重查")
+                results.append(
+                    {
+                        "account": f"A/A({role['roleId']})",
+                        "game": "幻塔",
+                        "platform": "塔吉多",
+                        "status": "成功",
+                        "reward": "A奖励",
+                        "reason": "",
+                    }
+                )
+            else:
+                b_state_calls += 1
+                if b_state_calls == 1:
+                    results.append(
+                        {
+                            "account": f"B/B({role['roleId']})",
+                            "game": "塔吉多",
+                            "platform": "塔吉多",
+                            "status": "失败",
+                            "reward": "",
+                            "reason": "HTTP 401 Unauthorized",
+                        }
+                    )
+                else:
+                    results.append(
+                        {
+                            "account": f"B/B({role['roleId']})",
+                            "game": "塔吉多",
+                            "platform": "塔吉多",
+                            "status": "成功",
+                            "reward": "B奖励",
+                            "reason": "",
+                        }
+                    )
+        return results
+
+    async def fake_community(
+        *_args: Any, **_kwargs: Any
+    ) -> list[tuple[str, str, str, str]]:
+        nonlocal community_calls
+        community_calls += 1
+        if community_calls == 1:
+            return [("幻塔", "成功", "", "社区奖励")]
+        raise AssertionError("已成功的社区任务不应在续期后重跑")
+
+    async def fake_discover(*_args: Any, **_kwargs: Any):
+        return (
+            [
+                {"gameId": "1256", "roleId": "A", "roleName": "A"},
+                {"gameId": "1289", "roleId": "B", "roleName": "B"},
+            ],
+            True,
+        )
+
+    monkeypatch.setattr(taygedo, "refresh_taygedo_credential", fake_refresh)
+    monkeypatch.setattr(taygedo, "_sign_taygedo_games", fake_sign_games)
+    monkeypatch.setattr(taygedo, "_community_sign", fake_community)
+    monkeypatch.setattr(taygedo, "_get_taygedo_game_roles_with_status", fake_discover)
+    monkeypatch.setattr(taygedo, "TAYGEDO_COMMUNITY_IDS", ("1", "2"))
+
+    results, _ = asyncio.run(
+        taygedo.sign_taygedo(
+            raw,
+            enabled_games=frozenset({"1256", "1289"}),
+        )
+    )
+
+    assert refresh_calls == 1
+    assert a_state_calls == 1
+    assert b_state_calls == 2
+    assert community_calls == 1
+    rows = {(row["account"], row["status"]): row for row in results}
+    assert rows[("A/A(A)", "成功")]["reward"] == "A奖励、社区奖励"
+    assert rows[("B/B(B)", "成功")]["reward"] == "B奖励"
+
+
+def test_auth_retry_does_not_lose_first_success_when_other_stays_failed(
+    monkeypatch: Any,
+) -> None:
+    """续期后的重试再失败时保留首轮成功项与新的失败说明。"""
+
+    raw = '{"accessToken":"old-access","refreshToken":"old-refresh","uid":"u1","deviceId":"device"}'
+    calls = {"A": 0, "B": 0}
+
+    async def fake_refresh(
+        raw_token: str, *, proxy: str | None = None
+    ) -> dict[str, Any]:
+        return {
+            "accessToken": "new-access",
+            "refreshToken": "new-refresh",
+            "uid": "u1",
+            "deviceId": "device",
+        }
+
+    async def fake_sign_games(*args: Any, **kwargs: Any) -> list[dict[str, str]]:
+        roles = kwargs["roles"] or []
+        results = []
+        for role in roles:
+            calls[role["roleId"]] += 1
+            if role["roleId"] == "A":
+                results.append(
+                    {
+                        "account": "A/A(A)",
+                        "game": "幻塔",
+                        "platform": "塔吉多",
+                        "status": "成功",
+                        "reward": "A奖励",
+                        "reason": "",
+                    }
+                )
+            else:
+                results.append(
+                    {
+                        "account": "B/B(B)",
+                        "game": "塔吉多",
+                        "platform": "塔吉多",
+                        "status": "失败",
+                        "reward": "",
+                        "reason": "HTTP 401 Unauthorized"
+                        if calls["B"] == 1
+                        else "HTTP 503",
+                    }
+                )
+        return results
+
+    async def fake_community(
+        *_args: Any, **_kwargs: Any
+    ) -> list[tuple[str, str, str, str]]:
+        return []
+
+    async def fake_discover(*_args: Any, **_kwargs: Any):
+        return (
+            [
+                {"gameId": "1256", "roleId": "A", "roleName": "A"},
+                {"gameId": "1289", "roleId": "B", "roleName": "B"},
+            ],
+            True,
+        )
+
+    monkeypatch.setattr(taygedo, "refresh_taygedo_credential", fake_refresh)
+    monkeypatch.setattr(taygedo, "_sign_taygedo_games", fake_sign_games)
+    monkeypatch.setattr(taygedo, "_community_sign", fake_community)
+    monkeypatch.setattr(taygedo, "_get_taygedo_game_roles_with_status", fake_discover)
+    monkeypatch.setattr(taygedo, "TAYGEDO_COMMUNITY_IDS", ())
+
+    results, _ = asyncio.run(
+        taygedo.sign_taygedo(raw, enabled_games=frozenset({"1256", "1289"}))
+    )
+
+    assert calls == {"A": 1, "B": 2}
+    assert len(results) == 2
+    assert any(
+        row["account"] == "A/A(A)" and row["status"] == "成功" for row in results
+    )
+    assert any(
+        row["account"] == "B/B(B)" and row["status"] == "失败" for row in results
+    )

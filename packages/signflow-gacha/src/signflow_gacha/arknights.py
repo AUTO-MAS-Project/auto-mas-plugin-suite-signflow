@@ -239,10 +239,14 @@ async def fetch_arknights(
                     client, headers, uid.strip(), pool, max_pages, warnings=warnings
                 )
             )
-        except _PageLimit as limit:
-            # 翻到上限不算失败：已读到的记录照收，只提示这个池没读完。
-            records.extend(limit.records)
-            warnings.append(f"明日方舟卡池 {limit.pool} 达分页上限")
+        except _PoolReadError as error:
+            # 已读到的页仍有效：任何受控分页中断都带回部分结果，不随异常丢弃。
+            records.extend(error.records)
+            if isinstance(error, _PageLimit):
+                # 翻到上限不算失败：已读到的记录照收，只提示这个池没读完。
+                warnings.append(f"明日方舟卡池 {error.pool} 达分页上限")
+            else:
+                warnings.append(f"明日方舟卡池 {error.pool} 读取未完成")
         except Exception:
             warnings.append(f"明日方舟卡池 {pool} 读取未完成")
     return records, warnings
@@ -263,51 +267,66 @@ async def _fetch_pool(
     records: list[GachaRecord] = []
     seen: set[tuple[str, str]] = set()
     skipped = 0
-    for page in range(max_pages):
-        data = await _api_data(
-            client,
-            _HISTORY_URL,
-            params=params,
-            headers=headers,
-        )
-        if not isinstance(data, dict) or not isinstance(data.get("list"), list):
-            raise ValueError("寻访记录响应无效")
+    try:
+        for page in range(max_pages):
+            data = await _api_data(
+                client,
+                _HISTORY_URL,
+                params=params,
+                headers=headers,
+            )
+            if not isinstance(data, dict) or not isinstance(data.get("list"), list):
+                raise ValueError("寻访记录响应无效")
 
-        batch = data["list"]
-        if not batch:
-            break
-        for item in batch:
-            try:
-                records.append(hg_record(uid, item, pool=pool))
-            except Exception:
-                # 单条字段缺失/越界只丢这一条：整池一个事务会让这个池永远读不全。
-                skipped += 1
+            batch = data["list"]
+            if not batch:
+                break
+            for item in batch:
+                try:
+                    records.append(hg_record(uid, item, pool=pool))
+                except Exception:
+                    # 单条字段缺失/越界只丢这一条：整池一个事务会让这个池永远读不全。
+                    skipped += 1
 
-        if not data.get("hasMore"):
-            break
-        cursor = (str(batch[-1]["gachaTs"]), str(batch[-1]["pos"]))
-        if cursor in seen:
-            raise ValueError("寻访分页重复")
-        seen.add(cursor)
-        params["gachaTs"], params["pos"] = cursor
-        if page + 1 == max_pages:
-            if skipped and warnings is not None:
-                warnings.append(f"明日方舟卡池 {pool} 跳过 {skipped} 条无法识别的记录")
-            raise _PageLimit(pool, records)
-        await asyncio.sleep(_PAGE_INTERVAL)
+            if not data.get("hasMore"):
+                break
+            cursor = (str(batch[-1]["gachaTs"]), str(batch[-1]["pos"]))
+            if cursor in seen:
+                raise ValueError("寻访分页重复")
+            seen.add(cursor)
+            params["gachaTs"], params["pos"] = cursor
+            if page + 1 == max_pages:
+                if skipped and warnings is not None:
+                    warnings.append(
+                        f"明日方舟卡池 {pool} 跳过 {skipped} 条无法识别的记录"
+                    )
+                raise _PageLimit(pool, records)
+            await asyncio.sleep(_PAGE_INTERVAL)
+    except asyncio.CancelledError:
+        # 取消不是分页失败，保持取消向上传播。
+        raise
+    except _PoolReadError:
+        raise
+    except Exception as error:
+        # 超时、无效响应、重复游标或缺失游标都要保留已成功解析的页。
+        raise _PoolReadError(pool, records) from error
     if skipped and warnings is not None:
         warnings.append(f"明日方舟卡池 {pool} 跳过 {skipped} 条无法识别的记录")
     return records
 
 
-class _PageLimit(RuntimeError):
-    """单池翻页达到上限；由调用方翻译成用户告警并收回已读记录。"""
+class _PoolReadError(RuntimeError):
+    """单池分页中断；携带中断前已经成功取得的记录。"""
 
     __slots__ = ("pool", "records")
 
     def __init__(self, pool: str, records: list[GachaRecord]) -> None:
-        """记录是哪个卡池到达上限、以及该池已经取到的记录。"""
+        """记录是哪个卡池中断、以及该池已经取到的记录。"""
 
         super().__init__(pool)
         self.pool = pool
         self.records = records
+
+
+class _PageLimit(_PoolReadError):
+    """单池翻页达到上限；由调用方翻译成用户告警并收回已读记录。"""

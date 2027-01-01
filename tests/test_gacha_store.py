@@ -164,3 +164,80 @@ def test_load_rejects_newer_archive_and_keeps_backup(tmp_path) -> None:
     with pytest.raises(ValueError, match="更新版本"):
         store.load()
     assert list(tmp_path.glob("gacha.json.broken-*"))
+
+
+def test_merge_refuses_corrupt_structure_when_backup_fails(
+    tmp_path, monkeypatch
+) -> None:
+    """records 非列表是结构损坏，备份失败时必须拒绝写回并保留原字节。"""
+
+    path = tmp_path / "gacha.json"
+    original = json.dumps({"version": 1, "records": {}})
+    path.write_text(original, encoding="utf-8")
+    store = GachaStore(path)
+    assert store.load() == []
+    monkeypatch.setattr(GachaStore, "_backup", lambda self: None)
+
+    with pytest.raises(ValueError, match="备份失败"):
+        store.merge([_record()])
+
+    assert path.read_text(encoding="utf-8") == original
+    assert list(tmp_path.glob("gacha.json.broken-*")) == []
+
+
+def test_merge_refuses_invalid_entry_archive_when_backup_fails(
+    tmp_path, monkeypatch
+) -> None:
+    """个别坏记录也不能在备份失败时被新记录静默覆盖。"""
+
+    path = tmp_path / "gacha.json"
+    original = json.dumps({"version": 1, "records": [{"game": "arknights"}]})
+    path.write_text(original, encoding="utf-8")
+    store = GachaStore(path)
+    assert store.load() == []
+    monkeypatch.setattr(GachaStore, "_backup", lambda self: None)
+
+    with pytest.raises(ValueError, match="备份失败"):
+        store.merge([_record()])
+
+    assert path.read_text(encoding="utf-8") == original
+    assert list(tmp_path.glob("gacha.json.broken-*")) == []
+
+
+def test_merge_refuses_broken_json_when_backup_fails(tmp_path, monkeypatch) -> None:
+    path = tmp_path / "gacha.json"
+    path.write_text("{ not json", encoding="utf-8")
+    store = GachaStore(path)
+    monkeypatch.setattr(GachaStore, "_backup", lambda self: None)
+    assert store.load() == []
+
+    with pytest.raises(ValueError, match="备份失败"):
+        store.merge([_record()])
+
+    assert path.read_text(encoding="utf-8") == "{ not json"
+
+
+def test_merge_writes_after_verified_backup_of_corrupt_structure(
+    tmp_path, monkeypatch
+) -> None:
+    path = tmp_path / "gacha.json"
+    original = {"version": 1, "records": {}}
+    path.write_text(json.dumps(original), encoding="utf-8")
+    store = GachaStore(path)
+    assert store.load() == []
+    real_backup = store._backup
+    calls = 0
+
+    def counted_backup(instance):
+        nonlocal calls
+        calls += 1
+        return real_backup()
+
+    monkeypatch.setattr(GachaStore, "_backup", counted_backup)
+
+    assert store.merge([_record()]) == 1
+    backups = list(tmp_path.glob("gacha.json.broken-*"))
+    assert len(backups) == 1
+    assert calls == 1
+    assert json.loads(backups[0].read_text(encoding="utf-8")) == original
+    assert [item.id for item in store.load()] == ["1"]
