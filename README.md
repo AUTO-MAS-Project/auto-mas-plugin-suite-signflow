@@ -1,10 +1,55 @@
-# SignFlow
+<h1 align="center">AUTO-MAS · SignFlow 游戏社区套件</h1>
 
-AUTO-MAS 的游戏社区插件集合。游戏社区的能力按「一核心三附属」拆分：
+<p align="center">在同一个工作台管理游戏社区账号、签到、日常便笺和抽卡记录。</p>
 
-- 核心插件承担签到执行（账号遍历、平台调用、凭据回写）、账号管理与社区接口调用；
-- 核心插件自带签到调度、结果落盘与通知，并以工具插件（`ToolPlugin`）身份在宿主的「工具」页提供一个带状态 TAG 的标签页；
-- 便笺、抽卡记录、Token 获取是三个二级附属插件，按服务名依赖核心插件；另可安装可选的 Cookie 获取插件。
+<p align="center">
+  <a href="https://github.com/AUTO-MAS-Project/auto-mas-plugin-suite-signflow/stargazers"><img alt="Stars" src="https://img.shields.io/github/stars/AUTO-MAS-Project/auto-mas-plugin-suite-signflow?style=flat-square"></a>
+  <a href="https://github.com/AUTO-MAS-Project/auto-mas-plugin-suite-signflow/forks"><img alt="Forks" src="https://img.shields.io/github/forks/AUTO-MAS-Project/auto-mas-plugin-suite-signflow?style=flat-square"></a>
+  <a href="https://github.com/AUTO-MAS-Project/auto-mas-plugin-suite-signflow/commits/main"><img alt="最近提交" src="https://img.shields.io/github/last-commit/AUTO-MAS-Project/auto-mas-plugin-suite-signflow?style=flat-square"></a>
+  <a href="https://github.com/AUTO-MAS-Project/auto-mas-plugin-suite-signflow/graphs/contributors"><img alt="贡献人数" src="https://img.shields.io/github/contributors/AUTO-MAS-Project/auto-mas-plugin-suite-signflow?style=flat-square"></a>
+  <a href="https://github.com/AUTO-MAS-Project/auto-mas-plugin-suite-signflow/actions/workflows/ci.yml"><img alt="CI" src="https://img.shields.io/github/actions/workflow/status/AUTO-MAS-Project/auto-mas-plugin-suite-signflow/ci.yml?style=flat-square"></a>
+  <a href="https://pypi.org/project/auto-mas-signflow/"><img alt="signflow" src="https://img.shields.io/pypi/v/auto-mas-signflow?label=signflow&amp;style=flat-square"></a>
+  <a href="https://pypi.org/project/auto-mas-signflow-notes/"><img alt="signflow-notes" src="https://img.shields.io/pypi/v/auto-mas-signflow-notes?label=signflow-notes&amp;style=flat-square"></a>
+  <a href="https://pypi.org/project/auto-mas-signflow-gacha/"><img alt="signflow-gacha" src="https://img.shields.io/pypi/v/auto-mas-signflow-gacha?label=signflow-gacha&amp;style=flat-square"></a>
+  <a href="https://pypi.org/project/auto-mas-signflow-token/"><img alt="signflow-token" src="https://img.shields.io/pypi/v/auto-mas-signflow-token?label=signflow-token&amp;style=flat-square"></a>
+  <a href="https://github.com/AUTO-MAS-Project/auto-mas-plugin-suite-signflow/blob/main/LICENSE"><img alt="许可证" src="https://img.shields.io/github/license/AUTO-MAS-Project/auto-mas-plugin-suite-signflow?style=flat-square"></a>
+</p>
+
+<!-- maintainers:start -->
+**主要负责人**　[@Lance0174](https://github.com/Lance0174)
+<!-- maintainers:end -->
+
+## 功能介绍
+
+[核心插件](packages/signflow/README.md) 负责账号管理、自动签到、结果保存和通知。只需要签到时，安装核心插件即可。
+
+想查看体力和委托进度，可以加装[日常便笺](packages/signflow-notes/README.md)。[抽卡记录](packages/signflow-gacha/README.md) 支持按账号和卡池查看《明日方舟》记录。[Token 获取](packages/signflow-token/README.md) 提供扫码、短信等登录方式，需要先在「神秘入口」解锁。三个附属插件都依赖核心插件。
+
+## 首次使用
+
+1. 从插件中心安装并启用「SignFlow 游戏社区」，打开「工具」中的 SignFlow。
+2. 新建社区账号并填入凭据，使用「立即签到」核对结果。
+3. 按需设置自动签到与兜底时间，安装需要的附属插件。
+
+### 从旧版升级
+
+跨版本升级只补装核心和便笺。旧版自动签到开启时恢复签到计划，旧版便笺开启且有可用账号时恢复便笺。单独开启便笺不会开启签到。抽卡与凭据工具按需安装，凭据工具仍需解锁。
+社区账号数据由插件自己的 `data/signflow/accounts.json` 持有（凭据加密保存）。宿主不再
+写入或调度社区数据，旧版 `GameSign_Accounts` 字段暂作一次性只读迁移来源保留，待旧数据
+迁移完成后的版本移除。
+
+## 问题反馈
+
+遇到问题或有功能建议，请前往 [AUTO-MAS 主仓 Issues](https://github.com/AUTO-MAS-Project/AUTO-MAS/issues) 反馈。
+
+## 参与贡献
+
+先阅读[插件开发与调试](https://doc.auto-mas.top/developer/plugins/fundamentals/develop.html)。各包的依赖、代码和测试说明见 [packages](https://github.com/AUTO-MAS-Project/auto-mas-plugin-suite-signflow/tree/main/packages)。
+
+<details>
+<summary>开发、测试与发布说明</summary>
+
+### 插件与服务
 
 | 目录 | 发行包 | 插件 ID | 作用 |
 | --- | --- | --- | --- |
@@ -25,7 +70,7 @@ AUTO-MAS 的游戏社区插件集合。游戏社区的能力按「一核心三�
 （方法 `run_sign_in(force)`），供工具页触发器与宿主接线调用；六个平台协议
 实现也随核心插件分发（`signflow/protocols/`），宿主不再内置社区协议。
 
-## 工具页工作台
+### 工具页工作台
 
 核心插件以工具插件身份接入 AUTO-MAS：启用后在「工具」页出现一个 SignFlow 标签页，
 标题旁的 TAG 显示当天签到状态（未配置账号、今日待签到、已签到 N/M、签到异常、
@@ -77,7 +122,7 @@ AUTO-MAS 的游戏社区插件集合。游戏社区的能力按「一核心三�
   或启动签到。
 - 宿主主程序的 `frontend/src/views/gamesign` 已随社区迁移删除。
 
-### 可选：Cookie 获取插件
+#### 可选：Cookie 获取插件
 
 核心插件不内置任何 Cookie 获取渠道。另装一个提供 `signflow.cookie` 服务的插件后：
 
@@ -92,21 +137,7 @@ AUTO-MAS 的游戏社区插件集合。游戏社区的能力按「一核心三�
   `"cookie"`；「填入凭证」弹窗据此显示「获取 Cookie」按钮，调用
   `POST /api/plugin/signflow/cookie/acquire` 把结果写入当前账号草稿，保存前不会落盘。
 
-## 安装
-
-插件只能装进 AUTO-MAS：`auto-mas-core` 只在宿主内合成，PyPI 上没有这个包，
-直接 `pip install` 四包里的任何一个都会因为解析失败而装不上。
-
-- 常规路径：在 AUTO-MAS 的插件市场里安装。市场目录需要先收录这四个插件；
-  在收录完成前，可以设置环境变量 `AUTO_MAS_PLUGIN_EXTRA_PACKAGES=auto-mas-signflow,auto-mas-signflow-notes,auto-mas-signflow-gacha,auto-mas-signflow-token`，
-  让市场按 PyPI 上的同名发行包补出条目。
-- `signflow_token` 在宿主的受控插件名单里（名单由宿主的 `res/plugin_restricted.json`
-  或环境变量 `AUTO_MAS_RESTRICTED_PLUGINS` 决定）：没有在「神秘入口」解锁时，市场里
-  看不到、装了也启用不了。这是宿主基于发行策略的通用门禁，不是插件故障。
-- 旧版的 `signflow`、`signflow-notes`、`signflow-gacha` 和 `signflow-token` 在 PyPI 上仍是独立项目。
-  新旧发行包共用相同的导入目录和插件 ID，请勿在同一环境中混装。
-
-## 源码联调
+### 源码联调
 
 ```powershell
 python scripts/link_dev.py --auto-mas D:\path\to\AUTO-MAS
@@ -117,7 +148,7 @@ python scripts/link_dev.py --auto-mas D:\path\to\AUTO-MAS
 自动展开 `packages/<子包>`；该目录已被主仓 `.gitignore` 忽略），并清理指向各子包的旧联接。
 用 `--unlink` 撤销；目标目录不是联接时会报错而不是删除用户文件。
 
-## 构建
+### 构建
 
 ```powershell
 python -m pip install "build==1.6.1" "twine==7.0.0"
@@ -128,7 +159,7 @@ python -m build --outdir dist packages/signflow
 构建产物里已带 `LICENSE`、三语 `i18n/*.json` 与 `py.typed`，可用
 `python -m twine check --strict dist/*` 自检。
 
-## 发布
+### 发布
 
 手动运行 `publish.yml` 会验收全部发行包，不上传 PyPI，也不创建 GitHub Release。
 
@@ -141,12 +172,35 @@ python -m build --outdir dist packages/signflow
 先登记核心包再推标签。每个包上传成功后，登记下一个包，在同一次工作流中仅重新运行「发布到 PyPI」作业，
 复用已验收的制品（保留 7 天）。四包齐全后创建 GitHub Release。后续版本一次上传四包，无需重新登记。
 
-四包精确依赖 `auto-mas-core==5.10.0b2.dev6`，已发行的 beta.1 会拒绝安装。请使用已经移除内置签到的新版宿主。同为 dev6 的早期开发快照需要先更新宿主。
-跨版本升级只补装核心和便笺。旧版自动签到开启时恢复签到计划，旧版便笺开启且有可用账号时恢复便笺。单独开启便笺不会开启签到。抽卡与凭据工具按需安装，凭据工具仍需解锁。
-社区账号数据由插件自己的 `data/signflow/accounts.json` 持有（凭据加密保存）。宿主不再
-写入或调度社区数据，旧版 `GameSign_Accounts` 字段暂作一次性只读迁移来源保留，待旧数据
-迁移完成后的版本移除。
+</details>
 
-## 许可证
+## 关于
 
-AGPL-3.0-or-later，见 [LICENSE](LICENSE)。第三方来源与许可见 [NOTICE.md](NOTICE.md)。
+### 特别鸣谢
+
+- 感谢 [AUTO-MAS](https://github.com/AUTO-MAS-Project/AUTO-MAS) 社区维护原有的游戏社区账号和签到实现。
+- 感谢 [Better-MAS-Tools](https://github.com/Lance0174/Better-MAS-Tools) 为日常便笺、抽卡记录和 Token 获取提供实现与界面参考。
+
+更多来源及授权说明见 [NOTICE.md](NOTICE.md)。
+
+### 贡献者
+
+感谢以下贡献者对本项目做出的贡献
+
+<a href="https://github.com/AUTO-MAS-Project/auto-mas-plugin-suite-signflow/graphs/contributors">
+
+  <img src="https://contrib.rocks/image?repo=AUTO-MAS-Project/auto-mas-plugin-suite-signflow" />
+
+</a>
+
+### Star History
+
+[![仓库 Star 趋势](https://api.star-history.com/chart?repos=AUTO-MAS-Project/auto-mas-plugin-suite-signflow&type=date)](https://www.star-history.com/?repos=AUTO-MAS-Project/auto-mas-plugin-suite-signflow&type=date)
+
+### 官方社区
+
+欢迎加入 AUTO-MAS 项目组官方社群！
+
+- QQ 交流群：[957750551](https://qm.qq.com/q/bd9fISNoME)
+- QQ 开发者交流群：[1094208135](https://qm.qq.com/q/MJYbfjwScM)
+- Telegram：[@AUTO_MAS_top](https://t.me/AUTO_MAS_top)
