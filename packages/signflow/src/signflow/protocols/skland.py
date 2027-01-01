@@ -1305,7 +1305,9 @@ async def _run_skland_sign_in(
         assert isinstance(known_roles, dict)
         reward_map = result["奖励"]
         failure_reasons = result["失败原因"]
-        current_roles: list[tuple[dict[str, object], tuple[str, ...], str]] = []
+        current_by_key: dict[
+            tuple[str, ...], tuple[dict[str, object], tuple[str, ...], str]
+        ] = {}
         for character in characters:
             nick_name = character.get("nickName", "")
             channel_name = character.get("channelName", "森空岛")
@@ -1328,9 +1330,25 @@ async def _run_skland_sign_in(
                     game_id_text,
                 )
             )
-            known_roles[role_key] = character_name
-            if role_key not in processed:
-                current_roles.append((character, role_key, character_name))
+            canonical_label = character_name
+            if role_key not in known_roles:
+                if canonical_label in known_roles.values():
+                    canonical_label = f"{character_name}@{channel_name or game_id_text}"
+                    suffix = 2
+                    while canonical_label in known_roles.values():
+                        canonical_label = (
+                            f"{character_name}@{channel_name or game_id_text}#{suffix}"
+                        )
+                        suffix += 1
+                known_roles[role_key] = canonical_label
+            canonical_label = known_roles[role_key]
+            if role_key not in processed and role_key not in current_by_key:
+                current_by_key[role_key] = (
+                    character,
+                    role_key,
+                    canonical_label,
+                )
+        current_roles = list(current_by_key.values())
         # 总计以曾经见到的角色清单为准；续期后绑定列表如果漏掉未完成角色，
         # 该角色也要有失败终态，不能因下标变化或列表缩短而消失。
         result["总计"] = len(known_roles)
@@ -1469,7 +1487,9 @@ async def _run_skland_sign_in(
         assert isinstance(known_roles, dict)
         reward_map = result["奖励"]
         failure_reasons = result["失败原因"]
-        current_roles: list[tuple[dict[str, object], str, str, tuple[str, ...]]] = []
+        current_by_key: dict[
+            tuple[str, ...], tuple[dict[str, object], str, str, tuple[str, ...]]
+        ] = {}
         for character in characters:
             roles = character.get("roles") or []
             if not isinstance(roles, list):
@@ -1487,11 +1507,12 @@ async def _run_skland_sign_in(
                     else f"{nickname}/{channel_name}"
                 )
                 role_id_text = str(role_id or "").strip()
+                server_id_text = str(role.get("serverId") or "").strip()
                 role_key: tuple[str, ...] = (
                     (
                         "role",
                         role_id_text,
-                        str(role.get("serverId") or "").strip(),
+                        server_id_text,
                     )
                     if role_id_text
                     else (
@@ -1501,11 +1522,30 @@ async def _run_skland_sign_in(
                         str(game_name or ""),
                     )
                 )
-                known_roles[role_key] = character_name
-                if role_key not in processed:
-                    current_roles.append((role, character_name, game_name, role_key))
+                if role_key not in known_roles:
+                    canonical_label = character_name
+                    if canonical_label in known_roles.values():
+                        context = server_id_text or str(game_name or "")
+                        canonical_label = f"{character_name}@{context}"
+                        suffix = 2
+                        while canonical_label in known_roles.values():
+                            canonical_label = f"{character_name}@{context}#{suffix}"
+                            suffix += 1
+                    known_roles[role_key] = canonical_label
+                canonical_label = known_roles[role_key]
+                if role_key not in processed and role_key not in current_by_key:
+                    current_by_key[role_key] = (
+                        role,
+                        canonical_label,
+                        game_name,
+                        role_key,
+                    )
         result["总计"] = len(known_roles)
-        pending = [item for item in current_roles if item[3] not in processed]
+        pending = [
+            item
+            for role_key, item in current_by_key.items()
+            if role_key not in processed
+        ]
 
         for position, (role, character_name, game_name, role_key) in enumerate(pending):
             try:

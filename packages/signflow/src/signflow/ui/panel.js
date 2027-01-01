@@ -554,6 +554,7 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
         const draftFallbackTime = String(signFallbackDraft.value || "");
         const timeValid = SIGN_TIME_PATTERN.test(draftTime);
         const fallbackValid = SIGN_TIME_PATTERN.test(draftFallbackTime);
+        const closingFallback = Boolean(pendingFallback) && !Boolean(pendingFallback.value);
         let desiredTime = settings.time;
         let desiredFallbackTime = settings.fallbackTime;
         // 先按最终 desired 状态校验：关闭兜底的重试不能被宿主旧的「兜底
@@ -582,6 +583,20 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
           // 不拿旧 pending 值替代。关闭开关本身仍可完成。
           if (timeValid) desiredTime = draftTime;
           if (fallbackValid) desiredFallbackTime = draftFallbackTime;
+          if (!closingFallback) {
+            // 没有待执行关闭动作时，非法主时间不能被当作无差异而清掉
+            // 失败态；保留格式错误供用户修正或显式撤销。
+            if (!timeValid) {
+              signSettingsTimeError.value = t(props.panel, "panel.settings.timeInvalid", "签到时间需为 HH:MM");
+              return;
+            }
+            if (settings.fallbackEnabled && !fallbackValid) {
+              signSettingsFallbackError.value = t(props.panel, "panel.settings.fallbackTimeInvalid", "兜底时间需为 HH:MM");
+              return;
+            }
+            desiredTime = draftTime;
+            if (fallbackValid) desiredFallbackTime = draftFallbackTime;
+          }
         }
         const changes = [];
         const push = (hostField, value) => {

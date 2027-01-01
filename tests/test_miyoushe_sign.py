@@ -433,7 +433,7 @@ def test_auth_rejection_takes_precedence_over_captcha_retry(
             json={
                 "retcode": -100,
                 "data": {"gt": "g", "challenge": "c"},
-                "message": "登录失效",
+                "message": "请勿重复签到",
             },
         )
 

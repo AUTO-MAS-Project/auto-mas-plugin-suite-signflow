@@ -887,7 +887,12 @@ async def _run_taygedo(
             pending_game_keys = {
                 (str(item.get("game") or ""), str(item.get("account") or ""))
                 for item in pending_games
-                if item.get("game") != "应用内游戏"
+                if item.get("game") != "应用内游戏" and not item.get("_roleKey")
+            }
+            pending_role_ids = {
+                str(item.get("_roleKey") or "")
+                for item in pending_games
+                if item.get("game") != "应用内游戏" and item.get("_roleKey")
             }
             pending_roles = (
                 list(action_roles)
@@ -895,14 +900,18 @@ async def _run_taygedo(
                 else [
                     role
                     for role in action_roles
-                    if (
-                        _taygedo_game_name(
-                            str(role.get("gameId") or ""),
-                            role.get("gameName"),
-                        ),
-                        _taygedo_role_account(role),
+                    if _taygedo_role_identity(role) in pending_role_ids
+                    or (
+                        not pending_role_ids
+                        and (
+                            _taygedo_game_name(
+                                str(role.get("gameId") or ""),
+                                role.get("gameName"),
+                            ),
+                            _taygedo_role_account(role),
+                        )
+                        in pending_game_keys
                     )
-                    in pending_game_keys
                 ]
             )
         else:
@@ -1184,6 +1193,9 @@ async def _run_taygedo(
                     }
                 )
 
+    # 稳定角色键只在鉴权恢复合并期间使用，不进入公开结果或日报。
+    for item in results:
+        item.pop("_roleKey", None)
     return results, credential
 
 
@@ -1266,6 +1278,12 @@ def _taygedo_role_account(role: Mapping[str, object]) -> str:
     return f"{role_name}/{role_name}({role_id})"
 
 
+def _taygedo_role_identity(role: Mapping[str, object]) -> str:
+    """角色任务稳定身份：同一游戏内按 roleId，不依赖可变的展示昵称。"""
+
+    return f"{role.get('gameId') or ''}:{role.get('roleId') or ''}"
+
+
 def _merge_taygedo_retry_results(
     previous_community: list[tuple[str, str, str, str]],
     previous_games: list[dict[str, str]],
@@ -1287,10 +1305,18 @@ def _merge_taygedo_retry_results(
         for item in previous_community
         if not (is_pending(item[1], item[2]) and item[0] in new_community_names)
     ]
-    new_game_keys = {
-        (str(item.get("game") or ""), str(item.get("account") or ""))
-        for item in new_games
-    }
+
+    def game_identity(item: Mapping[str, object]) -> tuple[str, ...]:
+        role_key = str(item.get("_roleKey") or "")
+        if role_key:
+            return ("role", role_key)
+        return (
+            "label",
+            str(item.get("game") or ""),
+            str(item.get("account") or ""),
+        )
+
+    new_game_keys = {game_identity(item) for item in new_games}
     merged_games: list[dict[str, str]] = []
     for item in previous_games:
         pending = is_pending(
@@ -1300,10 +1326,7 @@ def _merge_taygedo_retry_results(
         if pending:
             if retry_all_roles and new_games:
                 continue
-            if (
-                str(item.get("game") or ""),
-                str(item.get("account") or ""),
-            ) in new_game_keys:
+            if game_identity(item) in new_game_keys:
                 continue
         merged_games.append(item)
     return merged_community + new_community, merged_games + new_games
@@ -1438,6 +1461,7 @@ async def _sign_taygedo_games(
                 "game": game_name,
                 "platform": "塔吉多",
                 "status": status,
+                "_roleKey": _taygedo_role_identity(role),
                 "reward": _format_taygedo_rewards(
                     reward_data,
                     reward_day_index,
@@ -1451,6 +1475,7 @@ async def _sign_taygedo_games(
                 "game": game_name,
                 "platform": "塔吉多",
                 "status": "失败",
+                "_roleKey": _taygedo_role_identity(role),
                 "reward": "",
                 "reason": reason,
             }
@@ -2255,8 +2280,11 @@ def _is_already_signed(message: str) -> bool:
         "今日已签到，请勿重复签到",
         "今天已签到，请勿重复签到",
         "已完成签到",
+        "已经完成签到",
         "今日已完成签到",
+        "今日已经完成签到",
         "今天已完成签到",
+        "今天已经完成签到",
     }
 
 

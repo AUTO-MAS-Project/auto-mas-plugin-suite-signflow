@@ -198,3 +198,56 @@ def test_detach_during_inflight_query_stops_refill_and_new_attach_works(
         assert any(key[0] == community.revision() for key in facade._cache)
 
     asyncio.run(scenario())
+
+
+def test_queued_query_across_detach_and_attach_aborts_without_collecting(
+    monkeypatch: Any,
+) -> None:
+    """A 持锁查询时 B 已排队；停用并重挂接后放行 A，B 也不得跨生命周期执行。"""
+
+    community = _Community()
+    community._accounts = [SimpleNamespace(uid="old", enabled=True)]
+    monkeypatch.setattr(collector, "_community", lambda: community)
+    first_started = asyncio.Event()
+    release_first = asyncio.Event()
+    calls = 0
+
+    async def fake_collect(
+        self: ActivityCollector,
+        account_ids: Any = None,
+        *,
+        proxy: Any = None,
+        max_concurrency: int = 4,
+    ) -> tuple[Any, ...]:
+        nonlocal calls
+        del self, proxy, max_concurrency
+        calls += 1
+        if calls == 1:
+            first_started.set()
+            await release_first.wait()
+        return tuple(_snapshot(uid) for uid in (account_ids or ()))
+
+    monkeypatch.setattr(ActivityCollector, "collect", fake_collect)
+    facade = ActivityCollector()
+
+    async def scenario():
+        first = asyncio.create_task(facade.query())
+        await first_started.wait()
+        second = asyncio.create_task(facade.query())
+        # 让 B 在 facade._lock 上排队。
+        await asyncio.sleep(0)
+        assert not second.done()
+        facade.detach()
+        facade.attach()
+        release_first.set()
+        for task in (first, second):
+            with pytest.raises(ValueError, match="已终止"):
+                await task
+        assert calls == 1
+        assert facade._cache == {}
+        # 重挂接产生的新请求 C 正常采集并缓存。
+        assert [item.account_uid for item in await facade.query()] == ["old"]
+        assert calls == 2
+        assert facade._cache
+
+    asyncio.run(scenario())

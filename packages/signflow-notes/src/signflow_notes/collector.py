@@ -187,8 +187,8 @@ class ActivityCollector:
         requested_ids = None if account_ids is None else tuple(account_ids)
         if self._stopped:
             raise ValueError("日常便笺插件已停用，无法查询日常便笺")
+        lifecycle = self._lifecycle
         async with self._lock:
-            lifecycle = self._lifecycle
             while True:
                 if self._stopped or lifecycle != self._lifecycle:
                     raise ValueError("日常便笺插件已停用，本次查询已终止")

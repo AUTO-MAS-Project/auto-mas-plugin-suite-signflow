@@ -56,6 +56,8 @@ def pytest_raises_value_error(match: str) -> Any:
 def test_real_already_signed_message_is_still_recognized() -> None:
     assert taygedo._is_already_signed("今日已签到，请勿重复签到")
     assert taygedo._is_already_signed("您已经签到过了")
+    assert taygedo._is_already_signed("已经完成签到。")
+    assert taygedo._is_already_signed("今天已经完成签到")
     assert not taygedo._is_already_signed("签到过程中发生错误，请稍后重试")
     assert not taygedo._is_already_signed("无法确认是否已经完成签到，请稍后重试")
 
@@ -449,3 +451,107 @@ def test_cross_game_same_role_label_only_retries_actual_failed_game(
     assert rows[("幻塔", "同名/同名(R)")]["reward"] == "幻塔奖励"
     assert rows[("异环", "同名/同名(R)")]["status"] == "成功"
     assert rows[("异环", "同名/同名(R)")]["reward"] == "异环奖励"
+
+
+def test_role_rename_after_refresh_retries_by_role_id_not_display_name(
+    monkeypatch: Any,
+) -> None:
+    """首轮 B 角色 401 后改名，续期重试仍按 (gameId, roleId) 找到并替换旧失败。"""
+
+    raw = '{"accessToken":"old-access","refreshToken":"old-refresh","uid":"u1","deviceId":"device"}'
+    calls = {"A": 0, "B": 0}
+
+    async def fake_refresh(
+        raw_token: str, *, proxy: str | None = None
+    ) -> dict[str, Any]:
+        return {
+            "accessToken": "new-access",
+            "refreshToken": "new-refresh",
+            "uid": "u1",
+            "deviceId": "device",
+        }
+
+    async def fake_sign_games(*args: Any, **kwargs: Any) -> list[dict[str, str]]:
+        roles = kwargs["roles"] or []
+        rows = []
+        for role in roles:
+            if role["roleId"] == "7":
+                calls["B"] += 1
+                rows.append(
+                    {
+                        "account": "乙/乙(7)",
+                        "game": "异环",
+                        "platform": "塔吉多",
+                        "status": "失败",
+                        "reward": "",
+                        "reason": "HTTP 401 Unauthorized",
+                        "_roleKey": "1289:7",
+                    }
+                )
+            else:
+                calls["A"] += 1
+                rows.append(
+                    {
+                        "account": "甲/甲(6)",
+                        "game": "幻塔",
+                        "platform": "塔吉多",
+                        "status": "成功",
+                        "reward": "A奖励",
+                        "reason": "",
+                        "_roleKey": "1256:6",
+                    }
+                )
+        return rows
+
+    async def fake_community(
+        *_args: Any, **_kwargs: Any
+    ) -> list[tuple[str, str, str, str]]:
+        return []
+
+    discoveries = 0
+
+    async def fake_discover(*_args: Any, **_kwargs: Any):
+        nonlocal discoveries
+        discoveries += 1
+        b_name = "乙" if discoveries == 1 else "乙新"
+        return (
+            [
+                {"gameId": "1256", "roleId": "6", "roleName": "甲"},
+                {"gameId": "1289", "roleId": "7", "roleName": b_name},
+            ],
+            True,
+        )
+
+    original_sign = fake_sign_games
+
+    async def fake_sign_second_attempt(
+        *args: Any, **kwargs: Any
+    ) -> list[dict[str, str]]:
+        rows = await original_sign(*args, **kwargs)
+        for row in rows:
+            if row["_roleKey"] == "1289:7" and calls["B"] == 2:
+                row["account"] = "乙新/乙新(7)"
+                row["status"] = "成功"
+                row["reward"] = "B奖励"
+                row["reason"] = ""
+        return rows
+
+    monkeypatch.setattr(taygedo, "refresh_taygedo_credential", fake_refresh)
+    monkeypatch.setattr(taygedo, "_sign_taygedo_games", fake_sign_second_attempt)
+    monkeypatch.setattr(taygedo, "_community_sign", fake_community)
+    monkeypatch.setattr(taygedo, "_get_taygedo_game_roles_with_status", fake_discover)
+    monkeypatch.setattr(taygedo, "TAYGEDO_COMMUNITY_IDS", ())
+
+    results, _ = asyncio.run(
+        taygedo.sign_taygedo(raw, enabled_games=frozenset({"1256", "1289"}))
+    )
+
+    assert calls == {"A": 1, "B": 2}
+    assert len(results) == 2
+    by_game = {row["game"]: row for row in results}
+    assert by_game["幻塔"]["account"] == "甲/甲(6)"
+    assert by_game["幻塔"]["reward"] == "A奖励"
+    assert by_game["异环"]["account"] == "乙新/乙新(7)"
+    assert by_game["异环"]["status"] == "成功"
+    assert by_game["异环"]["reward"] == "B奖励"
+    assert all("_roleKey" not in row for row in results)

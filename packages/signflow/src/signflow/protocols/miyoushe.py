@@ -1539,7 +1539,9 @@ async def _do_sign(
             )
 
         # ---- 已签到 ----
-        if retcode == -5003 or "请勿重复签到" in rsp.get("message", ""):
+        if retcode != -100 and (
+            retcode == -5003 or "请勿重复签到" in rsp.get("message", "")
+        ):
             return _SignOutcome(
                 {
                     "account": account,

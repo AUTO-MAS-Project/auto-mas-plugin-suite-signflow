@@ -629,3 +629,155 @@ def test_renewal_failure_attributes_remaining_roles_individually(
     assert game["总计"] == 3
     for label in ("B/B(2)", "C/C(3)"):
         assert "重新登录" in game["失败原因"][label]
+
+
+def test_endfield_same_display_label_on_different_servers_keeps_two_failures(
+    monkeypatch: Any,
+) -> None:
+    """身份键不同但昵称和 roleId 相同的两个角色失败终态都要保留。"""
+
+    binding_round = 0
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal binding_round
+        if request.url.path == "/api/v1/auth/refresh":
+            return httpx.Response(404, text="not found")
+        if request.url.path == "/api/v1/game/player/binding":
+            binding_round += 1
+            return httpx.Response(
+                200,
+                json={
+                    "code": 0,
+                    "data": {
+                        "list": [
+                            {
+                                "appCode": "endfield",
+                                "bindingList": [
+                                    {
+                                        "uid": "e1",
+                                        "gameName": "终末地",
+                                        "channelName": "官服",
+                                        "roles": [
+                                            {
+                                                "roleId": "r2",
+                                                "serverId": "s1",
+                                                "nickname": "A",
+                                            },
+                                            {
+                                                "roleId": "r1",
+                                                "serverId": "s1",
+                                                "nickname": "B",
+                                            },
+                                            {
+                                                "roleId": "r1",
+                                                "serverId": "s2",
+                                                "nickname": "B",
+                                            },
+                                        ],
+                                    }
+                                ],
+                            }
+                        ]
+                    },
+                },
+            )
+        if request.url.path == "/web/v1/game/endfield/attendance":
+            role_tag = request.headers["sk-game-role"]
+            if role_tag.startswith("3_r2_"):
+                return httpx.Response(
+                    200,
+                    json={
+                        "code": 0,
+                        "data": {
+                            "awardIds": [{"id": "x"}],
+                            "resourceInfoMap": {"x": {"name": "A奖励", "count": 1}},
+                        },
+                    },
+                )
+            return httpx.Response(401, json={"code": 401, "message": "未登录"})
+        raise AssertionError(f"unexpected {request.method} {request.url}")
+
+    _install(monkeypatch, handler)
+    result = asyncio.run(
+        skland.skland_sign_in(_credential(token="old"), app_code="endfield")
+    )
+
+    game = result["endfield"]
+    assert game["总计"] == 3
+    assert game["成功"] == ["A/A(r2)"]
+    assert len(game["失败"]) == 2
+    assert all(label.startswith("B/B(r1)") for label in game["失败"])
+    assert len(set(game["失败"])) == 2
+    for label in game["失败"]:
+        assert "重新登录" in game["失败原因"][label]
+
+
+def test_duplicate_role_identity_in_refreshed_bindings_is_processed_once(
+    monkeypatch: Any,
+) -> None:
+    """续期后的角色清单重复同一身份键，只查一次、只提交一次且总计一致。"""
+
+    binding_round = 0
+    counts = {"A_post": 0, "B_post": 0, "refresh": 0}
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal binding_round
+        if request.url.path == "/api/v1/auth/refresh":
+            counts["refresh"] += 1
+            return httpx.Response(200, json={"code": 0, "data": {"token": "new"}})
+        if request.url.path == "/api/v1/game/player/binding":
+            binding_round += 1
+            role_a = {"roleId": "a", "serverId": "s1", "nickname": "A"}
+            role_b = {"roleId": "b", "serverId": "s1", "nickname": "B"}
+            roles = [role_a, role_b] if binding_round == 1 else [role_a, role_b, role_b]
+            return httpx.Response(
+                200,
+                json={
+                    "code": 0,
+                    "data": {
+                        "list": [
+                            {
+                                "appCode": "endfield",
+                                "bindingList": [
+                                    {
+                                        "uid": "e1",
+                                        "gameName": "终末地",
+                                        "channelName": "官服",
+                                        "roles": roles,
+                                    }
+                                ],
+                            }
+                        ]
+                    },
+                },
+            )
+        if request.url.path == "/web/v1/game/endfield/attendance":
+            role_id = request.headers["sk-game-role"].split("_")[1]
+            key = "A_post" if role_id == "a" else "B_post"
+            counts[key] += 1
+            if role_id == "b" and counts[key] == 1:
+                return httpx.Response(401, json={"code": 401, "message": "未登录"})
+            return httpx.Response(
+                200,
+                json={
+                    "code": 0,
+                    "data": {
+                        "awardIds": [{"id": "x"}],
+                        "resourceInfoMap": {"x": {"name": role_id, "count": 1}},
+                    },
+                },
+            )
+        raise AssertionError(f"unexpected {request.method} {request.url}")
+
+    _install(monkeypatch, handler)
+    result = asyncio.run(
+        skland.skland_sign_in(_credential(oauth="oauth-1"), app_code="endfield")
+    )
+
+    assert counts == {"A_post": 1, "B_post": 2, "refresh": 1}
+    game = result["endfield"]
+    assert game["总计"] == 2
+    assert len(game["成功"]) == 2
+    assert len(game["重复"]) == 0
+    assert len(game["失败"]) == 0
+    assert len(game["成功"]) + len(game["重复"]) + len(game["失败"]) == game["总计"]
