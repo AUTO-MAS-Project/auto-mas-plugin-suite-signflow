@@ -234,15 +234,15 @@ async def fetch_arknights(
             continue
         pool = str(category["id"])
         try:
-            records.extend(
-                await _fetch_pool(
-                    client, headers, uid.strip(), pool, max_pages, warnings=warnings
-                )
+            await _fetch_pool(
+                client,
+                headers,
+                uid.strip(),
+                pool,
+                max_pages,
+                records=records,
+                warnings=warnings,
             )
-        except _PageLimit as limit:
-            # 翻到上限不算失败：已读到的记录照收，只提示这个池没读完。
-            records.extend(limit.records)
-            warnings.append(f"明日方舟卡池 {limit.pool} 达分页上限")
         except Exception:
             warnings.append(f"明日方舟卡池 {pool} 读取未完成")
     return records, warnings
@@ -255,12 +255,15 @@ async def _fetch_pool(
     pool: str,
     max_pages: int,
     *,
-    warnings: list[str] | None = None,
-) -> list[GachaRecord]:
-    """翻页读取单个卡池；按 (gachaTs, pos) 游标继续，重复游标视为异常。"""
+    records: list[GachaRecord],
+    warnings: list[str],
+) -> None:
+    """翻页读取单个卡池；按 (gachaTs, pos) 游标继续，重复游标视为异常。
+
+    已读记录逐页加入调用方累计列表，后续翻页失败时仍能保留。
+    """
 
     params: dict[str, str | int] = {"uid": uid, "category": pool, "size": 100}
-    records: list[GachaRecord] = []
     seen: set[tuple[str, str]] = set()
     skipped = 0
     for page in range(max_pages):
@@ -291,23 +294,10 @@ async def _fetch_pool(
         seen.add(cursor)
         params["gachaTs"], params["pos"] = cursor
         if page + 1 == max_pages:
-            if skipped and warnings is not None:
+            if skipped:
                 warnings.append(f"明日方舟卡池 {pool} 跳过 {skipped} 条无法识别的记录")
-            raise _PageLimit(pool, records)
+            warnings.append(f"明日方舟卡池 {pool} 达分页上限")
+            return
         await asyncio.sleep(_PAGE_INTERVAL)
-    if skipped and warnings is not None:
+    if skipped:
         warnings.append(f"明日方舟卡池 {pool} 跳过 {skipped} 条无法识别的记录")
-    return records
-
-
-class _PageLimit(RuntimeError):
-    """单池翻页达到上限；由调用方翻译成用户告警并收回已读记录。"""
-
-    __slots__ = ("pool", "records")
-
-    def __init__(self, pool: str, records: list[GachaRecord]) -> None:
-        """记录是哪个卡池到达上限、以及该池已经取到的记录。"""
-
-        super().__init__(pool)
-        self.pool = pool
-        self.records = records

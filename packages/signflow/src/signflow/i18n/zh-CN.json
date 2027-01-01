@@ -199,6 +199,7 @@
   "plugins.signflow.panel.gacha.selectAccount": "选择账号",
   "plugins.signflow.panel.gacha.fetch": "从账号读取记录",
   "plugins.signflow.panel.gacha.fetchDone": "读取完成：新增 {added} 条，共 {fetched} 条",
+  "plugins.signflow.panel.gacha.fetchPartial": "读取未完成：已读取 {fetched} 条，新增 {added} 条",
   "plugins.signflow.panel.gacha.summary": "共 {total} 条 · 角色 {players} 个 · 卡池 {pools} 个",
   "plugins.signflow.panel.gacha.uidRequired": "先填写游戏 UID",
   "plugins.signflow.panel.gacha.time": "时间",

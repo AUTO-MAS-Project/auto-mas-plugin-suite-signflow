@@ -199,6 +199,7 @@
   "plugins.signflow.panel.gacha.selectAccount": "Select account",
   "plugins.signflow.panel.gacha.fetch": "Fetch from account",
   "plugins.signflow.panel.gacha.fetchDone": "Fetched: {added} new, {fetched} total",
+  "plugins.signflow.panel.gacha.fetchPartial": "Fetch incomplete: {added} new, {fetched} fetched",
   "plugins.signflow.panel.gacha.summary": "{total} records · {players} players · {pools} pools",
   "plugins.signflow.panel.gacha.uidRequired": "Enter the game UID first",
   "plugins.signflow.panel.gacha.time": "Time",

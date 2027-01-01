@@ -23,9 +23,12 @@
 from __future__ import annotations
 
 import asyncio
+from types import SimpleNamespace
 
+import httpx
 import pytest
 from auto_mas_core import Plugin
+from signflow_gacha import arknights
 from signflow_gacha.gacha import GachaFacade
 from signflow_gacha.models import GachaRecord
 from signflow_gacha.store import GachaStore
@@ -257,3 +260,166 @@ def test_query_never_touches_the_store_through_upstream(tmp_path) -> None:
 
     assert result["total"] == 1
     assert result["data"][0]["id"] == "1"
+
+
+class _PagedCommunity(_Community):
+    def __init__(self, pages):
+        super().__init__(_Account({"SklandToken": "synthetic-token"}))
+        self.pages = pages
+        self.history_requests = []
+        self.capabilities = SimpleNamespace(
+            skland=SimpleNamespace(
+                parse_skland_credential=lambda _: {"oauthToken": "synthetic-oauth"}
+            ),
+            create_community_client=self._client,
+        )
+
+    def proxy(self):
+        return None
+
+    def _client(self, proxy):
+        assert proxy is None
+        return httpx.AsyncClient(
+            transport=httpx.MockTransport(self._request), trust_env=False
+        )
+
+    def _request(self, request):
+        url = str(request.url.copy_with(query=None))
+        if url in (arknights._GRANT_URL, arknights._ROLE_TOKEN_URL):
+            return httpx.Response(200, json={"status": 0, "data": {"token": "fixture"}})
+        if url == arknights._ROLE_LOGIN_URL:
+            return httpx.Response(
+                200,
+                json={"code": 0},
+                headers={"set-cookie": "ak-user-center=fixture; Path=/"},
+            )
+        if url == arknights._CATEGORY_URL:
+            return httpx.Response(
+                200,
+                json={"code": 0, "data": [{"id": pool} for pool in self.pages]},
+            )
+        assert url == arknights._HISTORY_URL
+        pool = request.url.params["category"]
+        cursor = request.url.params.get("gachaTs")
+        self.history_requests.append((pool, cursor))
+        page = self.pages[pool][cursor]
+        if page == "timeout":
+            raise httpx.ReadTimeout("synthetic second-page timeout", request=request)
+        if page == "cancel":
+            raise asyncio.CancelledError()
+        return httpx.Response(200, json={"code": 0, "data": page})
+
+
+def _history(uid, timestamp, *, more=False):
+    return {
+        "list": [
+            {
+                "seqId": uid,
+                "gachaTs": timestamp,
+                "pos": 1,
+                "charName": "fixture",
+                "rarity": 3,
+            }
+        ],
+        "hasMore": more,
+    }
+
+
+def _run_fetch(facade, max_pages=10):
+    return asyncio.run(
+        facade.fetch(
+            "arknights", account_uid="a", player_uid="1001", max_pages=max_pages
+        )
+    )
+
+
+def _stored_ids(facade):
+    return {item["id"] for item in facade.query("arknights", player_uid="1001")["data"]}
+
+
+def test_fetch_persists_successful_page_after_timeout_and_deduplicates(
+    tmp_path, monkeypatch
+):
+    first = 1_767_240_000
+    second = 1_767_230_000
+    pages = {"1": {None: _history("first", first, more=True), str(first): "timeout"}}
+    community = _PagedCommunity(pages)
+    _patch_community(monkeypatch, community)
+    facade = _facade(tmp_path, [_record(id="previous")])
+
+    added, fetched, warnings = _run_fetch(facade)
+    assert (added, fetched) == (1, 1)
+    assert warnings == ["明日方舟卡池 1 读取未完成"]
+    assert community.history_requests == [("1", None), ("1", str(first))]
+    assert _stored_ids(facade) == {"previous", "first"}
+    assert _run_fetch(facade) == (0, 1, warnings)
+
+    pages["1"][str(first)] = _history("second", second)
+    assert _run_fetch(facade) == (1, 2, [])
+    assert _stored_ids(facade) == {"previous", "first", "second"}
+    assert facade.query("arknights")["total"] == 3
+
+
+def test_fetch_retains_partial_pool_and_continues_other_pools(tmp_path, monkeypatch):
+    first = 1_767_240_000
+    community = _PagedCommunity(
+        {
+            "1": {None: _history("first", first, more=True), str(first): "timeout"},
+            "2": {None: _history("other", first)},
+        }
+    )
+    _patch_community(monkeypatch, community)
+    facade = _facade(tmp_path)
+    added, fetched, warnings = _run_fetch(facade)
+    assert (added, fetched, len(warnings)) == (2, 2, 1)
+    assert _stored_ids(facade) == {"first", "other"}
+    assert community.history_requests == [("1", None), ("1", str(first)), ("2", None)]
+
+
+def test_fetch_failed_first_page_keeps_existing_archive(tmp_path, monkeypatch):
+    _patch_community(monkeypatch, _PagedCommunity({"1": {None: "timeout"}}))
+    facade = _facade(tmp_path, [_record(id="previous")])
+    archive = tmp_path / "gacha.json"
+    before = archive.read_bytes()
+    with pytest.raises(ValueError):
+        _run_fetch(facade)
+    assert archive.read_bytes() == before
+
+
+def test_fetch_page_limit_preserves_records_and_warning(tmp_path, monkeypatch):
+    first = 1_767_240_000
+    community = _PagedCommunity({"1": {None: _history("first", first, more=True)}})
+    _patch_community(monkeypatch, community)
+    facade = _facade(tmp_path)
+    added, fetched, warnings = _run_fetch(facade, max_pages=1)
+    assert (added, fetched) == (1, 1)
+    assert warnings == ["明日方舟卡池 1 达分页上限"]
+    assert _stored_ids(facade) == {"first"}
+
+
+def test_fetch_cancelled_page_does_not_write_archive(tmp_path, monkeypatch):
+    first = 1_767_240_000
+    community = _PagedCommunity(
+        {"1": {None: _history("first", first, more=True), str(first): "cancel"}}
+    )
+    _patch_community(monkeypatch, community)
+    facade = _facade(tmp_path, [_record(id="previous")])
+    archive = tmp_path / "gacha.json"
+    before = archive.read_bytes()
+    with pytest.raises(asyncio.CancelledError):
+        _run_fetch(facade)
+    assert archive.read_bytes() == before
+
+
+def test_fetch_repeated_cursor_keeps_unique_records(tmp_path, monkeypatch):
+    first = 1_767_240_000
+    page = _history("first", first, more=True)
+    community = _PagedCommunity({"1": {None: page, str(first): page}})
+    _patch_community(monkeypatch, community)
+    facade = _facade(tmp_path, [_record(id="previous")])
+    added, _, warnings = _run_fetch(facade)
+    assert added == 1
+    assert warnings == ["明日方舟卡池 1 读取未完成"]
+    assert _stored_ids(facade) == {"previous", "first"}
+    assert facade.query("arknights")["total"] == 2
+    assert community.history_requests == [("1", None), ("1", str(first))]

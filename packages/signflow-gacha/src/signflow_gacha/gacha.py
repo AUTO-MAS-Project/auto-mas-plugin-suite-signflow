@@ -172,6 +172,7 @@ class GachaFacade:
 
         async with lock:
             credential = self._credential(account_uid)
+            self._store.check_mergeable()
             records, warnings = await self._read(
                 protocol, credential, player_uid.strip(), max_pages
             )

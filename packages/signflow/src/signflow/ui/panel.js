@@ -1592,11 +1592,13 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
             playerUid: criteria.playerUid,
             maxPages: 100,
           });
-          notify(
-            t(props.panel, "panel.gacha.fetchDone", "读取完成：新增 {added} 条，共 {fetched} 条")
-              .replace("{added}", String(data.added ?? 0))
-              .replace("{fetched}", String(data.fetched ?? 0)),
-          );
+          const warnings = data.warnings;
+          const summary = (warnings.length
+            ? t(props.panel, "panel.gacha.fetchPartial", "读取未完成：已读取 {fetched} 条，新增 {added} 条")
+            : t(props.panel, "panel.gacha.fetchDone", "读取完成：新增 {added} 条，共 {fetched} 条"))
+            .replace("{added}", String(data.added ?? 0))
+            .replace("{fetched}", String(data.fetched ?? 0));
+          props.panel.notify(warnings.length ? "warning" : "success", [summary, ...warnings].join("\n"));
           await queryGacha(1, criteria);
         } catch (error) {
           gachaError.value = messageOf(error);

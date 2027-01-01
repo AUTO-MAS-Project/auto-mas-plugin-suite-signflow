@@ -199,6 +199,7 @@
   "plugins.signflow.panel.gacha.selectAccount": "アカウント選択",
   "plugins.signflow.panel.gacha.fetch": "アカウントから取得",
   "plugins.signflow.panel.gacha.fetchDone": "取得完了：新規 {added} 件、合計 {fetched} 件",
+  "plugins.signflow.panel.gacha.fetchPartial": "取得未完了：新規 {added} 件、取得済み {fetched} 件",
   "plugins.signflow.panel.gacha.summary": "{total} 件 · キャラ {players} · カード池 {pools}",
   "plugins.signflow.panel.gacha.uidRequired": "先にゲーム UID を入力してください",
   "plugins.signflow.panel.gacha.time": "時刻",

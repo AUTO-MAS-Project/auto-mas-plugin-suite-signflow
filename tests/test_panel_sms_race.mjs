@@ -41,9 +41,14 @@ const instrumentedPanelSource = panelSource.replace(
           tokenRows,
           tokenLoaded,
           tokenLoading,
+          gachaGames,
+          gachaGame,
+          gachaAccount,
+          gachaUid,
         },
         api,
         runSign,
+        fetchGacha,
         setSignSwitch,
         setSignTime,
         retrySignSave,
@@ -496,5 +501,29 @@ test("卸载面板时清掉扫码计时器并作废旧轮次", async () => {
   } finally {
     globalThis.setTimeout = originalSetTimeout;
     globalThis.clearTimeout = originalClearTimeout;
+  }
+});
+
+test("partial gacha fetch warns with its reasons and still refreshes saved records", async () => {
+  const warning = "明日方舟卡池 1 读取未完成";
+  for (const warnings of [[warning], []]) {
+    const harness = createHarness();
+    const { state, fetchGacha } = harness.hook;
+    state.accounts.value = [{ uid: "fixture", configured: ["SklandToken"] }];
+    state.gachaGames.value = ["arknights"];
+    state.gachaGame.value = "arknights";
+    state.gachaAccount.value = "fixture";
+    state.gachaUid.value = "1001";
+    const calls = [];
+    harness.panel.requestLocal = async (method, path) => {
+      const route = path.split("?")[0];
+      calls.push(route);
+      return { ok: true, data: route === "/gacha/fetch" ? { added: 1, fetched: 2, warnings } : { total: 2, data: [] } };
+    };
+    await fetchGacha();
+    assert.deepEqual(harness.notifications, warnings.length
+      ? [{ level: "warning", message: "读取未完成：已读取 2 条，新增 1 条\n" + warning }]
+      : [{ level: "success", message: "读取完成：新增 1 条，共 2 条" }]);
+    assert.deepEqual(calls, ["/gacha/fetch", "/gacha/query"]);
   }
 });

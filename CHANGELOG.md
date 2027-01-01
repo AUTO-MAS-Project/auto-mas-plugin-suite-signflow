@@ -3,6 +3,13 @@
 本仓库遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，
 版本号遵循 [Semantic Versioning](https://semver.org/lang/zh-CN/)。
 
+## [Unreleased]
+
+### Fixed
+
+- 修复明日方舟寻访记录后续翻页失败时丢失已读取记录、未读完却提示成功的问题。
+- 修复抽卡记录存档 records 结构异常时合并覆盖原文件的问题。
+
 ## [1.0.5] - 2026-12-29
 
 - 修复部分已绑定森空岛的账号无法同步《明日方舟》干员练度的问题。
