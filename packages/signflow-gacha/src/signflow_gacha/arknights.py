@@ -280,6 +280,10 @@ async def _fetch_pool(
 
             batch = data["list"]
             if not batch:
+                if data.get("hasMore"):
+                    # 空页却声明还有下一页是异常分页；不能当正常结束让
+                    # 门面返回无告警的空成功。
+                    raise ValueError("寻访分页返回空批次但仍标记 hasMore")
                 break
             for item in batch:
                 try:

@@ -350,6 +350,59 @@ def test_send_automatic_reports_captcha_failure(monkeypatch) -> None:
     asyncio.run(_scenario())
 
 
+def test_send_automatic_session_expired_during_verification_raises_expired(
+    monkeypatch,
+) -> None:
+    """自动验证期间会话被回收：失败分支返回统一过期结果，不再建议人工验证。"""
+
+    facade = _patch(monkeypatch, mode="yunma")
+    session_holder: dict[str, str] = {}
+
+    async def _expire_and_fail(self, token: str):
+        """模拟验证尚未完成时会话已被定时器回收。"""
+
+        facade.cancel(session_holder["session_id"])
+        raise CaptchaError("验证失败")
+
+    monkeypatch.setattr(LoginFacade, "_auto_verification", _expire_and_fail)
+
+    async def _scenario():
+        session_id = (await facade.open("acc", "13800000000"))["sessionId"]
+        session_holder["session_id"] = session_id
+        with pytest.raises(SessionExpired) as info:
+            await facade.send(session_id, None, automatic=True)
+        assert info.value.code == "session_expired"
+        facade.close()
+
+    asyncio.run(_scenario())
+
+
+def test_send_automatic_timeout_after_session_reaped_raises_expired(
+    monkeypatch,
+) -> None:
+    """自动验证超时与会话过期同时发生时，过期优先于人工验证建议。"""
+
+    facade = _patch(monkeypatch, mode="yunma")
+    session_holder: dict[str, str] = {}
+    monkeypatch.setattr(login, "AUTO_TIMEOUT", 0.01)
+
+    async def _expire_then_hang(self, token: str):
+        facade.cancel(session_holder["session_id"])
+        await asyncio.sleep(1)
+
+    monkeypatch.setattr(LoginFacade, "_auto_verification", _expire_then_hang)
+
+    async def _scenario():
+        session_id = (await facade.open("acc", "13800000000"))["sessionId"]
+        session_holder["session_id"] = session_id
+        with pytest.raises(SessionExpired) as info:
+            await facade.send(session_id, None, automatic=True)
+        assert info.value.code == "session_expired"
+        facade.close()
+
+    asyncio.run(_scenario())
+
+
 def test_finish_requires_sent_code(monkeypatch) -> None:
     """没发短信就提交验证码会被拦住。"""
 

@@ -579,3 +579,20 @@ test("重试时最终仍启用兜底不拿旧 pending 值掩盖非法草稿", as
   ]);
   assert.equal(harness.hook.state.signSettingsSaveError.value, "");
 });
+
+test("兜底开启且主时间草稿非法时不单独提交兜底时间", async () => {
+  const harness = createHarness();
+  const hostSign = harness.panel.values.value.sign;
+  hostSign.time = "08:00";
+  hostSign.fallback_enabled = true;
+  hostSign.fallback_time = "09:00";
+  harness.hook.state.signTimeDraft.value = "";
+  const before = harness.saveCalls.length;
+
+  harness.hook.setSignTime("fallbackTime", "07:00");
+  await Promise.resolve();
+  await Promise.resolve();
+
+  assert.equal(harness.saveCalls.length, before);
+  assert.deepEqual([...harness.hook.state.signPendingChanges.value], []);
+});

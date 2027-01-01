@@ -74,9 +74,14 @@ class CommunityHTTPTransport(httpx.AsyncBaseTransport):
     async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
         hostname = request.url.host
         cached = self._resolved.get(hostname)
-        try:
-            if cached and time.monotonic() < cached[1]:
+        if cached and time.monotonic() < cached[1]:
+            try:
                 return await self._send_to_address(request, cached[0])
+            except (httpx.ConnectError, httpx.ConnectTimeout):
+                # 缓存的 DoH IP 可能随网络切换失效；先丢弃并对原始域名走
+                # 系统 DNS 直连，仍失败才重新走 DoH。读写异常不在此重放。
+                self._resolved.pop(hostname, None)
+        try:
             return await self._transport.handle_async_request(request)
         except (httpx.ConnectError, httpx.ConnectTimeout, httpx.ProxyError) as error:
             self._resolved.pop(hostname, None)

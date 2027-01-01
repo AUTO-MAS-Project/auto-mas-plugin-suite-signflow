@@ -68,9 +68,12 @@ def _as_int(value: object) -> int | None:
         if not text:
             return None
         try:
-            return max(int(float(text)), 0)
+            number = float(text)
         except ValueError:
             return None
+        if not math.isfinite(number):
+            return None
+        return max(int(number), 0)
     return None
 
 
@@ -950,7 +953,9 @@ def _parse_miyoushe_genshin(
     )
     if daily is not None and isinstance(reward_received, bool):
         # 历练点也可领取委托奖励，领取状态不能只依赖委托完成数。
-        if reward_received or daily["completed"] == daily["target"]:
+        if reward_received or (
+            daily["target"] > 0 and daily["completed"] >= daily["target"]
+        ):
             items[0] = dict(
                 daily,
                 status="奖励已领取" if reward_received else "奖励待领取",

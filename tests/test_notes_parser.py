@@ -8,10 +8,11 @@
 #   published by the Free Software Foundation, either version 3 of the
 #   License, or (at your option) any later version.
 
-"""明日方舟便笺的招募完成态与制造站进度口径。"""
+"""便笺解析：招募完成态、制造站口径与数值解析健壮性。"""
 
 from __future__ import annotations
 
+from signflow_notes import parser
 from signflow_notes.parser import parse_activity_snapshot
 
 
@@ -151,3 +152,86 @@ def test_manufacture_zero_station_capacity_cannot_offset_other_station() -> None
     assert (manufacture["current"], manufacture["target"]) == (0, 10)
     assert manufacture["status"] != "已满"
     assert "1 个制造站缺少配方或进度信息" in _resource(snapshot, "制造站数据")["status"]
+
+
+def _parse_genshin(root_extra: dict[str, object]):
+    payload = {
+        "data": {
+            "daily_task": {
+                "finished_task_num": 0,
+                "total_task_num": 0,
+                "is_extra_task_reward_received": False,
+            },
+            **root_extra,
+        }
+    }
+    return parse_activity_snapshot(
+        payload,
+        account_uid="uid-1",
+        account_name="主号",
+        platform="米游社",
+        game="原神",
+        role={"name": "旅人", "uid": "1"},
+    )
+
+
+def _genshin_daily(snapshot):
+    return next(item for item in snapshot.tasks if item["name"] == "每日委托")
+
+
+def test_zero_daily_commissions_are_not_pending_reward() -> None:
+    """0/0 且未领取时不得显示「奖励待领取」，保持进行中。"""
+
+    snapshot = _parse_genshin({})
+
+    daily = _genshin_daily(snapshot)
+    assert (daily["completed"], daily["target"]) == (0, 0)
+    assert daily["status"] == "进行中"
+
+
+def test_completed_daily_commissions_still_offer_pending_reward() -> None:
+    """完成后未领取仍提示待领取；已领取保持已领取。"""
+
+    payload = {
+        "data": {
+            "daily_task": {
+                "finished_task_num": 3,
+                "total_task_num": 3,
+                "is_extra_task_reward_received": False,
+            }
+        }
+    }
+    snapshot = parse_activity_snapshot(
+        payload,
+        account_uid="uid-1",
+        account_name="主号",
+        platform="米游社",
+        game="原神",
+    )
+    assert _genshin_daily(snapshot)["status"] == "奖励待领取"
+
+    payload["data"]["daily_task"]["is_extra_task_reward_received"] = True
+    snapshot = parse_activity_snapshot(
+        payload,
+        account_uid="uid-1",
+        account_name="主号",
+        platform="米游社",
+        game="原神",
+    )
+    assert _genshin_daily(snapshot)["status"] == "奖励已领取"
+
+
+def test_overflow_numeric_string_degrades_instead_of_failing_snapshot() -> None:
+    """单个溢出数字字符串只让对应项缺失，不能让整张便笺失败。"""
+
+    assert parser._as_int("1e309") is None
+    snapshot = _parse_genshin(
+        {
+            "remain_resin_discount_num": "1e309",
+            "resin_discount_num_limit": 3,
+        }
+    )
+
+    assert snapshot.status == "success"
+    assert _genshin_daily(snapshot)["status"] == "进行中"
+    assert not any(item["name"] == "周本减半次数" for item in snapshot.tasks)

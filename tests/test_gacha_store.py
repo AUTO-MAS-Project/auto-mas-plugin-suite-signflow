@@ -26,6 +26,7 @@ import json
 
 import pytest
 import signflow_gacha.store as store_module
+from signflow_gacha.gacha import GachaFacade
 from signflow_gacha.models import GachaRecord
 from signflow_gacha.store import GachaStore, record_key
 
@@ -241,3 +242,40 @@ def test_merge_writes_after_verified_backup_of_corrupt_structure(
     assert calls == 1
     assert json.loads(backups[0].read_text(encoding="utf-8")) == original
     assert [item.id for item in store.load()] == ["1"]
+
+
+def test_mixed_time_separators_are_normalized_and_sorted(tmp_path) -> None:
+    """旧档混合 T/空格时间：加载时统一表示并按真实时间倒序。"""
+
+    path = tmp_path / "gacha.json"
+
+    def raw(record_id: str, time_text: str, rarity: int) -> dict[str, object]:
+        return {
+            "game": "arknights",
+            "playerUid": "1001",
+            "id": record_id,
+            "poolType": "1",
+            "name": "能天使",
+            "rarity": rarity,
+            "time": time_text,
+        }
+
+    # 直接写入混合分隔符的原始存档，模拟旧版本落盘的数据。
+    payload = {
+        "version": 1,
+        "records": [
+            raw("1", "2026-01-01 18:00:00", 5),
+            raw("2", "2026-01-01T09:00:00", 6),
+        ],
+    }
+    path.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+    store = GachaStore(path)
+
+    loaded = store.load()
+
+    # 修复前 T 的码位大于空格，T09:00 的六星会被排到 18:00 之前。
+    assert [item.id for item in loaded] == ["1", "2"]
+    assert all("T" not in item.time for item in loaded)
+    # 倒序修复后同日六星排在 18:00 之后，保底距离恢复为真实的 1。
+    pools = GachaFacade(store).query("arknights")["pools"]
+    assert pools[0]["sinceTop"] == 1
