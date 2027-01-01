@@ -260,17 +260,17 @@ async def _run_cloud_genshin_provider(
                 _skipped_platform_result(
                     account_name=account_name,
                     game="云原神",
-                    platform="米游社",
+                    platform="云原神",
                     reason="已关闭云原神的签到",
                 )
             ],
-            platforms=("米游社",),
+            platforms=("云原神",),
         )
 
     results = await cloud_genshin.cloud_genshin_sign_in(
         token, account_name=account_name, account_uid=account_uid
     )
-    return ProviderRun(results=list(results), platforms=("米游社",))
+    return ProviderRun(results=list(results), platforms=("云原神",))
 
 
 async def _run_kuro_provider(
@@ -419,8 +419,8 @@ CLOUD_GENSHIN_PROVIDER = SignProvider(
     token_field="CloudGenshinToken",
     log_name="云原神",
     runner=_run_cloud_genshin_provider,
-    resolve_platforms=_single_platform("米游社"),
-    error_game=_platform_error_game("米游社"),
+    resolve_platforms=_single_platform("云原神"),
+    error_game=_platform_error_game("云原神"),
     games=GAME_CATALOG["cloud_genshin"],
 )
 KURO_PROVIDER = SignProvider(

@@ -29,6 +29,7 @@ static.geetest.com 时下载。
 from __future__ import annotations
 
 import asyncio
+import importlib.util
 from typing import Any
 from urllib.parse import urljoin, urlsplit
 
@@ -157,9 +158,33 @@ def calculate_slide_distance(background: bytes, target: bytes) -> int:
     """同步识别缺口位置；优先 opencv，缺依赖时退回 numpy。"""
 
     try:
-        return _distance_with_cv2(background, target)
-    except ImportError:
-        return _distance_with_numpy(background, target)
+        try:
+            return _distance_with_cv2(background, target)
+        except ImportError:
+            return _distance_with_numpy(background, target)
+    except ImportError as error:
+        raise CaptchaError(
+            "本地缺少滑块识别依赖（Pillow 或 numpy），请使用人工验证"
+        ) from error
+
+
+def ensure_slide_dependencies() -> None:
+    """在下载图片/自动识别前检查所需依赖，缺失时尽早降级人工。"""
+
+    has_cv = importlib.util.find_spec("cv2") is not None
+    has_numpy = importlib.util.find_spec("numpy") is not None
+    has_pillow = importlib.util.find_spec("PIL") is not None
+    if not has_cv and not (has_numpy and has_pillow):
+        raise CaptchaError(
+            "本地缺少滑块识别依赖（opencv/numpy/Pillow），请使用人工验证"
+        )
+
+
+def ensure_icon_dependencies() -> None:
+    """图标题合成需要 Pillow；在发起云码识别扣费前先检查。"""
+
+    if importlib.util.find_spec("PIL") is None:
+        raise CaptchaError("本地缺少验证码图像依赖（Pillow），请使用人工验证")
 
 
 async def _slide_distance(client: httpx.AsyncClient, info: dict[str, Any]) -> int:
@@ -215,7 +240,12 @@ def compose_icons(background: bytes, icons: list[bytes]) -> tuple[bytes, int, in
 
     import io
 
-    from PIL import Image
+    try:
+        from PIL import Image
+    except ImportError as error:
+        raise CaptchaError(
+            "本地缺少验证码图像依赖（Pillow），请使用人工验证"
+        ) from error
 
     with open_captcha_image(background) as bg_image:
         canvas = Image.new("RGB", (bg_image.width, bg_image.height + 64), "white")

@@ -949,3 +949,160 @@ def test_run_rejects_concurrent_execution(monkeypatch: Any) -> None:
         assert await waiter
 
     asyncio.run(scenario())
+
+
+def test_fallback_keeps_pending_miyoushe_when_cloud_genshin_is_the_retry_channel(
+    monkeypatch: Any,
+) -> None:
+    """早间米游社待验证、库街区和云原神失败：兜底只重试后两渠道，不冲掉待验证。"""
+
+    previous = [
+        {
+            "account": "主号/原神",
+            "account_uid": "uid-1",
+            "game": "原神",
+            "platform": "米游社",
+            "status": "待验证",
+            "reason": "需要人工验证",
+        },
+        {
+            "account": "主号/云原神",
+            "account_uid": "uid-1",
+            "game": "云原神",
+            "platform": "云原神",
+            "status": "失败",
+            "reason": "网络超时",
+        },
+        {
+            "account": "主号/鸣潮",
+            "account_uid": "uid-1",
+            "game": "鸣潮",
+            "platform": "库街区",
+            "status": "失败",
+            "reason": "网络超时",
+        },
+    ]
+    account = _FakeAccount(
+        "uid-1",
+        tokens={"MiyousheToken": "cookie", "KuroToken": "kuro"},
+        last_attempt_on=TODAY,
+    )
+    community = _FakeCommunity([account])
+    calls = _install(
+        monkeypatch,
+        [
+            _FakeProvider("MiyousheToken", "米游社", platform_id="miyoushe"),
+            _FakeProvider("CloudGenshinToken", "云原神", platform_id="cloud_genshin"),
+            _FakeProvider("KuroToken", "库街区", platform_id="kuro"),
+        ],
+        {
+            "MiyousheToken": _FakeRun(platforms=("米游社",)),
+            "CloudGenshinToken": _FakeRun(
+                results=[
+                    {
+                        "account_uid": "uid-1",
+                        "game": "云原神",
+                        "platform": "云原神",
+                        "status": "成功",
+                    }
+                ],
+                platforms=("云原神",),
+            ),
+            "KuroToken": _FakeRun(
+                results=[
+                    {
+                        "account_uid": "uid-1",
+                        "game": "鸣潮",
+                        "platform": "库街区",
+                        "status": "成功",
+                    }
+                ],
+                platforms=("库街区",),
+            ),
+        },
+    )
+
+    results = asyncio.run(
+        SignFacade(community).run(
+            retry_failed=True,
+            retry_accounts={"uid-1"},
+            skip_platforms={"uid-1": {"米游社"}},
+            previous_results=previous,
+        )
+    )
+
+    # 米游社渠道本身被跳过；云原神有独立渠道 ID，可以重跑但只产生自己的结果。
+    assert [call[0] for call in calls] == ["CloudGenshinToken", "KuroToken"]
+    assert {(row["platform"], row["status"]) for row in results} == {
+        ("云原神", "成功"),
+        ("库街区", "成功"),
+    }
+    assert community.marked == []
+    assert community.attempted == ["uid-1"]
+
+
+def test_fallback_ignores_history_for_platform_closed_today(monkeypatch: Any) -> None:
+    """早间森空岛失败、晚间关闭它后库街区成功，不应再被旧失败阻止完成。"""
+
+    previous = [
+        {
+            "account_uid": "uid-1",
+            "platform": "森空岛",
+            "status": "失败",
+            "reason": "早间网络错误",
+        },
+        {
+            "account_uid": "uid-1",
+            "platform": "库街区",
+            "status": "失败",
+            "reason": "早间网络错误",
+        },
+    ]
+    account = _FakeAccount(
+        "uid-1",
+        tokens={"SklandToken": "sk", "KuroToken": "kuro"},
+        last_attempt_on=TODAY,
+        game_switches={
+            "skland:arknights": False,
+            "skland:endfield": False,
+        },
+    )
+    community = _FakeCommunity([account])
+    calls = _install(
+        monkeypatch,
+        [
+            _FakeProvider(
+                "SklandToken",
+                "森空岛",
+                platform_id="skland",
+                games=(GameOption("arknights", "明日方舟"),),
+            ),
+            _FakeProvider("KuroToken", "库街区", platform_id="kuro"),
+        ],
+        {
+            "SklandToken": _FakeRun(platforms=("森空岛",)),
+            "KuroToken": _FakeRun(
+                results=[
+                    {
+                        "account_uid": "uid-1",
+                        "platform": "库街区",
+                        "status": "成功",
+                    }
+                ],
+                platforms=("库街区",),
+            ),
+        },
+    )
+
+    results = asyncio.run(
+        SignFacade(community).run(
+            retry_failed=True,
+            retry_accounts={"uid-1"},
+            previous_results=previous,
+        )
+    )
+
+    assert [call[0] for call in calls] == ["KuroToken"]
+    assert community.marked == ["uid-1"]
+    assert community.attempted == []
+    assert {(row["platform"], row["status"]) for row in results} == {("库街区", "成功")}

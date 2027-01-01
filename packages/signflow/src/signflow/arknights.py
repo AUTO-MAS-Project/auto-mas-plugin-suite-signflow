@@ -39,7 +39,6 @@ Snapshot = tuple[dict[str, object], int]
 class _Entry:
     expires: float
     snapshot: Snapshot | None
-    retain: bool
 
 
 @dataclass
@@ -48,6 +47,8 @@ class _AccountCache:
     roles: dict[str, str] = field(default_factory=dict)
     roles_expire: float = 0
     progress: dict[str, _Entry] = field(default_factory=dict)
+    failures: dict[str, float] = field(default_factory=dict)
+    history: dict[str, Snapshot] = field(default_factory=dict)
 
 
 def _is_arknights_binding(entry: dict[str, object]) -> bool:
@@ -165,6 +166,12 @@ class ArknightsService:
                 cache.progress = {
                     k: v for k, v in cache.progress.items() if k in cache.roles
                 }
+                cache.failures = {
+                    k: v for k, v in cache.failures.items() if k in cache.roles
+                }
+                cache.history = {
+                    k: v for k, v in cache.history.items() if k in cache.roles
+                }
             snapshot = None
             if game_uid and game_uid in cache.roles:
                 payload = await skland.fetch_skland_player_info(
@@ -222,8 +229,12 @@ class ArknightsService:
                 return None
             cache = self._account_cache(account_uid, raw)
             previous = cache.progress.get(game_uid)
-            if not force and previous and previous.expires > time.monotonic():
+            now = time.monotonic()
+            if not force and previous and previous.expires > now:
                 return deepcopy(previous.snapshot)
+            if not force and cache.failures.get(game_uid, 0) > now:
+                # 失败退避只缓存「本轮无法刷新」，禁止借历史成功快照延长旧值寿命。
+                return None
             try:
                 snapshot = await self._fetch(account_uid, raw, cache, game_uid)
             except Exception:
@@ -237,16 +248,21 @@ class ArknightsService:
                 snapshot = None
             if game_uid not in cache.roles and cache.roles_expire > time.monotonic():
                 return None
-            ttl = _SUCCESS_TTL if snapshot else _FAILURE_TTL
-            retain = False
-            if (
-                snapshot is None
-                and previous
-                and previous.snapshot
-                and game_uid in cache.roles
-                and (fallback_to_cached or (not force and previous.retain))
-            ):
-                snapshot = previous.snapshot
-                retain = True
-            cache.progress[game_uid] = _Entry(time.monotonic() + ttl, snapshot, retain)
-            return deepcopy(snapshot)
+            completed_at = time.monotonic()
+            if snapshot is not None:
+                cache.progress[game_uid] = _Entry(completed_at + _SUCCESS_TTL, snapshot)
+                cache.history[game_uid] = snapshot
+                cache.failures.pop(game_uid, None)
+                return deepcopy(snapshot)
+
+            # 失败缓存与历史成功快照分开保存；手动回退只授权本次调用，
+            # 不修改原成功 TTL，也不让后续普通查询继续自续旧值。
+            cache.failures[game_uid] = completed_at + _FAILURE_TTL
+            if fallback_to_cached and game_uid in cache.roles:
+                historical = cache.history.get(game_uid)
+                if historical is not None:
+                    # 仍在成功 TTL 内的有效缓存保持原到期时间，供随后普通
+                    # 查询读取；已过期的历史副本只交给本次显式回退。
+                    return deepcopy(historical)
+            cache.progress.pop(game_uid, None)
+            return None

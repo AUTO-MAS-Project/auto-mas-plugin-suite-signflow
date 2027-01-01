@@ -33,6 +33,8 @@ from __future__ import annotations
 from collections.abc import Callable, Iterable
 from typing import Any
 
+import httpx
+
 __all__ = ["TokenFacade"]
 
 
@@ -288,6 +290,24 @@ class TokenFacade:
                         "platform": platform,
                         "refreshed": False,
                         "message": str(error),
+                    }
+                )
+                continue
+            except Exception as error:
+                # 网络超时/连接失败等单项异常不能打断其它平台，也不能丢掉
+                # 本轮已经刷新并写回的条目；取消由 asyncio 自己向上传播。
+                if isinstance(
+                    error, (httpx.HTTPError, TimeoutError, ConnectionError, OSError)
+                ):
+                    message = "刷新凭据时网络请求失败，请稍后重试"
+                else:
+                    message = "刷新凭据失败，请稍后重试"
+                items.append(
+                    {
+                        "field": field,
+                        "platform": platform,
+                        "refreshed": False,
+                        "message": message,
                     }
                 )
                 continue

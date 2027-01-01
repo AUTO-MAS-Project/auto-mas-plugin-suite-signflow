@@ -187,3 +187,33 @@ def test_changed_credential_during_rotation_is_never_overwritten(arknights):
     assert asyncio.run(service.roles()) == []
     assert facade.account("one").tokens["SklandToken"] == "new"
     skland.fetch_skland_binding_payload.assert_not_awaited()
+
+
+def test_manual_fallback_does_not_renew_stale_snapshot_past_success_ttl(
+    arknights, monkeypatch
+) -> None:
+    """一次手动回退只授权当次；成功 TTL 过后普通失败不得再返回旧练度。"""
+
+    from signflow import arknights as module
+
+    now = [1000.0]
+    monkeypatch.setattr(module.time, "monotonic", lambda: now[0])
+    service, _ = arknights
+    snapshot = asyncio.run(service.progression("one", "123"))
+    assert snapshot
+    skland.fetch_skland_player_info.side_effect = ValueError("offline")
+    now[0] += module._SUCCESS_TTL + 1
+
+    assert (
+        asyncio.run(
+            service.progression("one", "123", force=True, fallback_to_cached=True)
+        )
+        == snapshot
+    )
+    # 普通查询在失败退避期、退避结束后反复失败都只能得到 None，不续旧值。
+    assert asyncio.run(service.progression("one", "123")) is None
+    now[0] += module._FAILURE_TTL + 1
+    assert asyncio.run(service.progression("one", "123")) is None
+    now[0] += module._FAILURE_TTL + 1
+    assert asyncio.run(service.progression("one", "123")) is None
+    assert skland.fetch_skland_player_info.await_count == 4

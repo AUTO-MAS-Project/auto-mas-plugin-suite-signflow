@@ -30,6 +30,8 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from typing import Any
 
+from .errors import CaptchaError
+
 MAX_IMAGE_BYTES = 2_000_000
 MAX_IMAGE_SIDE = 2048
 _PNG_MAGIC = b"\x89PNG\r\n\x1a\n"
@@ -64,7 +66,12 @@ def _strip_png(raw: bytes) -> bytes:
 def open_captcha_image(raw: bytes) -> Iterator[Any]:
     """把下载到的字节解成图像对象，限制总大小与边长。"""
 
-    from PIL import Image
+    try:
+        from PIL import Image
+    except ImportError as error:
+        raise CaptchaError(
+            "本地缺少验证码图像依赖（Pillow），请使用人工验证"
+        ) from error
 
     if not raw or len(raw) > MAX_IMAGE_BYTES:
         raise ValueError("验证码图片大小无效")
