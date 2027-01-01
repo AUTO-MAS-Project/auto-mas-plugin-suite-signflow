@@ -996,7 +996,8 @@ async def _do_sign(
         except (_KuroAuthError, _KuroRiskError) as error:
             raise _KuroRewardInterrupted(result, error) from error
         logger.info(f"{account} {game_cfg['name']} 签到成功")
-        result["reward"] = reward
+        if reward:
+            result["reward"] = reward
         return result
     elif _is_kuro_code(code, 1511):
         result = {

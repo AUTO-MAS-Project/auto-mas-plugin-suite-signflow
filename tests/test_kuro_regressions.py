@@ -246,6 +246,67 @@ def test_reward_interruption_keeps_reward_from_sign_response(monkeypatch: Any) -
     assert game_detail["reward"] == "库洛币x20"
 
 
+def test_empty_reward_query_keeps_sign_response_reward(monkeypatch: Any) -> None:
+    """奖励记录查询返回空时保留签到回包奖励；非空结果优先。"""
+
+    reward_results = iter(["", "星声x10"])
+
+    async def fake_user_info(*_args: Any, **_kwargs: Any) -> dict[str, str]:
+        return {"userId": "u1", "nickName": "主号"}
+
+    async def fake_role_list(*_args: Any, **_kwargs: Any):
+        return [_role("2", "s1", "r1"), _role("3", "s1", "r2")]
+
+    async def fake_reward(*_args: Any, **_kwargs: Any) -> str:
+        return next(reward_results)
+
+    async def fake_community(**_kwargs: Any) -> dict[str, object]:
+        return {"status": "成功", "reward": "", "reason": ""}
+
+    async def no_sleep(_delay: float) -> None:
+        return None
+
+    class _SignClient:
+        async def __aenter__(self) -> "_SignClient":
+            return self
+
+        async def __aexit__(self, *_args: object) -> bool:
+            return False
+
+        async def post(self, url: str, **kwargs: object):
+            del kwargs
+            assert url == kuro.SIGN_URL
+            return httpx.Response(
+                200,
+                json={
+                    "code": 200,
+                    "data": {"rewardName": "星声", "rewardCnt": 10},
+                },
+            )
+
+    monkeypatch.setattr(kuro, "_get_user_info", fake_user_info)
+    monkeypatch.setattr(kuro, "_get_role_list", fake_role_list)
+    monkeypatch.setattr(kuro, "_get_kuro_sign_reward", fake_reward)
+    monkeypatch.setattr(kuro, "_do_community_sign", fake_community)
+    monkeypatch.setattr(kuro.asyncio, "sleep", no_sleep)
+    monkeypatch.setattr(kuro, "create_community_client", lambda **kwargs: _SignClient())
+
+    results = asyncio.run(
+        kuro.kuro_sign_in("token", enabled_games=frozenset({"2", "3"}))
+    )
+
+    game_rewards = [
+        next(
+            item["reward"]
+            for item in (row.get("details") or [])
+            if item.get("kind") == "game"
+        )
+        for row in results
+    ]
+    # 空奖励查询不能擦掉回包奖励；非空查询结果优先。
+    assert game_rewards == ["星声x10", "星声x10"]
+
+
 def test_safe_json_non_dict_payload_follows_http_classification() -> None:
     """合法 JSON 但非对象时同样按 401/429/403 分类，不退化为普通错误。"""
 
